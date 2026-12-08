@@ -393,6 +393,88 @@ class ImageStorageService:
         items.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
         return items
 
+    def list_items_fast(self, base_url: str, start_date: str = "", end_date: str = "") -> list[dict[str, object]]:
+        """图片管理列表的只读快路径：只读内存索引，不做全盘扫描与逐项探盘。
+
+        与 list_items 返回的 item 结构保持一致，供 /api/images 使用。
+        索引的新增/清理由 save() 与后台线程的 sync_index_from_disk() 维护，
+        delete 相关的路径（delete_images）仍走 list_items，互不影响。
+        """
+        with self._index_lock:
+            indexed = self._load_clean_index()
+        items: list[dict[str, object]] = []
+        for rel, item in indexed.items():
+            if not _is_image_rel(rel) or _is_input_rel(rel):
+                continue
+            day = str(item.get("date") or "")
+            if start_date and day < start_date:
+                continue
+            if end_date and day > end_date:
+                continue
+            items.append({
+                **item,
+                "rel": rel,
+                "path": rel,
+                "url": self._public_url(rel, base_url),
+            })
+        items.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
+        return items
+
+    def sync_index_from_disk(self) -> int:
+        """后台增量同步：把磁盘上存在但索引缺失的图片补进索引，并剔除索引里已不存在的条目。
+
+        用于 list_items_fast 不再逐项探盘后，保证索引与磁盘最终一致。
+        返回新增条目数。
+        """
+        with self._index_lock:
+            indexed = self._load_clean_index()
+            root = config.images_dir
+            added = 0
+            changed = False
+            for path in root.rglob("*"):
+                if not path.is_file() or not _is_image_rel(path.name):
+                    continue
+                rel = path.relative_to(root).as_posix()
+                if _is_input_rel(rel) or rel in indexed:
+                    continue
+                dimensions = None
+                try:
+                    dimensions = _image_dimensions(path.read_bytes())
+                except Exception:
+                    dimensions = None
+                indexed[rel] = {
+                    "rel": rel,
+                    "path": rel,
+                    "name": path.name,
+                    "date": "-".join(rel.split("/")[:3]) if len(rel.split("/")) >= 4 else datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d"),
+                    "size": path.stat().st_size,
+                    "created_at": datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+                    "storage": "local",
+                    "local": True,
+                    "webdav": False,
+                    **({"width": dimensions[0], "height": dimensions[1]} if dimensions else {}),
+                }
+                added += 1
+                changed = True
+            for rel in list(indexed.keys()):
+                if not _is_image_rel(rel) or _is_input_rel(rel):
+                    indexed.pop(rel, None)
+                    changed = True
+                    continue
+                local = _local_image_path(rel).is_file()
+                webdav = bool(indexed[rel].get("webdav"))
+                if not local and not webdav:
+                    indexed.pop(rel, None)
+                    changed = True
+                    continue
+                storage = "both" if local and webdav else ("webdav" if webdav else "local")
+                if indexed[rel].get("local") != local or indexed[rel].get("storage") != storage:
+                    indexed[rel] = {**indexed[rel], "local": local, "storage": storage}
+                    changed = True
+            if changed:
+                self._save_index(indexed)
+            return added
+
     def delete(self, rel: str) -> bool:
         safe_rel = _safe_relative_path(rel)
         removed = False

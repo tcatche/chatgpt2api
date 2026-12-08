@@ -268,8 +268,6 @@ def _conversation_summaries(
 
 
 def list_images(base_url: str, start_date: str = "", end_date: str = "", conversation_id: str = "") -> dict[str, object]:
-    config.cleanup_old_images()
-    cleanup_image_thumbnails()
     all_tags = load_tags()
     refs = image_conversation_service.list_image_refs()
     by_path, by_name = _conversation_image_indexes(refs)
@@ -284,7 +282,7 @@ def list_images(base_url: str, start_date: str = "", end_date: str = "", convers
             by_path,
             by_name,
         )
-        for item in image_storage_service.list_items(base_url)
+        for item in image_storage_service.list_items_fast(base_url)
     ]
     date_items = [
         item
@@ -541,16 +539,23 @@ def download_images_zip(paths: list[str]) -> io.BytesIO:
 
 
 def _auto_cleanup_worker(stop_event: threading.Event) -> None:
-    """后台线程：每30分钟检查存储，空间低于阈值自动清理最旧图片"""
+    """后台线程：维护图片索引与清理过期图片，避免放在 /api/images 请求路径上。
+
+    启动先同步一次索引（补齐保存流程之外的磁盘新文件），之后每 30 分钟：
+    同步索引 → 清过期图 → 清缩略图 → 空间不足时删最旧图片。
+    """
     import shutil
     min_free_mb = getattr(config, "image_min_free_mb", None)
     if min_free_mb is None:
         min_free_mb = 500
 
-    while not stop_event.wait(1800):  # 每30分钟
+    while True:
         try:
+            image_storage_service.sync_index_from_disk()
             config.cleanup_old_images()
             cleanup_image_thumbnails()
+            if stop_event.is_set():
+                return
             usage = shutil.disk_usage(config.images_dir)
             free_mb = usage.free // (1024 * 1024)
             if free_mb < min_free_mb:
@@ -559,6 +564,8 @@ def _auto_cleanup_worker(stop_event: threading.Event) -> None:
                 logger.info({"event": "image_auto_cleanup_done", **result})
         except Exception:
             pass
+        if stop_event.wait(1800):  # 每30分钟
+            return
 
 
 def start_image_cleanup_scheduler(stop_event: threading.Event) -> threading.Thread:

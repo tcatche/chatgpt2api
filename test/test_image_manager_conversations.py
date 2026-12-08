@@ -47,6 +47,9 @@ class FakeStorage:
             items = [item for item in items if str(item.get("date") or "") <= end_date]
         return [dict(item) for item in items]
 
+    def list_items_fast(self, _base_url: str, start_date: str = "", end_date: str = "") -> list[dict[str, object]]:
+        return self.list_items(_base_url, start_date=start_date, end_date=end_date)
+
     def delete(self, rel: str) -> bool:
         self.deleted.append(rel)
         return True

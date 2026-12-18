@@ -24,7 +24,6 @@ def create_app() -> FastAPI:
         thread = start_limited_account_watcher(stop_event)
         cleanup_thread = start_image_cleanup_scheduler(stop_event)
         backup_service.start()
-        config.cleanup_old_images()
         try:
             yield
         finally:

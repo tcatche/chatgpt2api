@@ -443,8 +443,8 @@ async function syncConversationImageTasks(items: ImageConversation[]) {
           turn.resultsDeleted
             ? []
             : turn.images.flatMap((image) =>
-                (image.status === "loading" || (image.status === "error" && image.taskId))
-                  ? [image.taskId!]
+                (!image.removed && image.taskId && (image.status === "loading" || image.status === "error"))
+                  ? [image.taskId]
                   : [],
               ),
         ),
@@ -465,9 +465,12 @@ async function syncConversationImageTasks(items: ImageConversation[]) {
   let changed = false;
   const normalized = items.map((conversation) => {
     const turns = conversation.turns.map((turn) => {
+      if (turn.resultsDeleted) {
+        return turn;
+      }
       let turnChanged = false;
       const images = turn.images.map((image) => {
-        if (!image.taskId) {
+        if (!image.taskId || image.removed) {
           return image;
         }
         if (image.status !== "loading" && image.status !== "error") {
@@ -1655,8 +1658,9 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
       const collectPendingTurns = (conversation: ImageConversation | null) =>
         (conversation?.turns ?? []).filter(
           (turn) =>
+            !turn.resultsDeleted &&
             (turn.status === "queued" || turn.status === "generating") &&
-            turn.images.some((image) => image.status === "loading"),
+            turn.images.some((image) => !image.removed && image.status === "loading"),
         );
 
       const snapshot = hydratedConversationsRef.current.get(conversationId) ?? null;
@@ -1679,6 +1683,9 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         const turns = current.turns.map((turn) => {
           let turnChanged = false;
           const images = turn.images.map((image) => {
+            if (image.removed) {
+              return image;
+            }
             const taskId = image.taskId || image.id;
             const task = taskMap.get(taskId);
             if (!task) {
@@ -1773,6 +1780,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         for (const turn of turns) {
           const images = turn.images.filter(
             (image) =>
+              !image.removed &&
               image.status === "loading" &&
               (!missingTaskIds || (image.taskId ? missingTaskIds.includes(image.taskId) : false)),
           );
@@ -1861,7 +1869,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
             new Set(
               pollTurns.flatMap((turn) =>
                 turn.images.flatMap((image) =>
-                  image.status === "loading" && image.taskId ? [image.taskId] : [],
+                  !image.removed && image.status === "loading" && image.taskId ? [image.taskId] : [],
                 ),
               ),
             ),
@@ -2310,11 +2318,11 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
             ...conversation,
             updatedAt: new Date().toISOString(),
             turns: conversation.turns.map((turn) => {
-              if (!turn.images.some((image) => image.taskId === taskId)) {
+              if (!turn.images.some((image) => !image.removed && image.taskId === taskId)) {
                 return turn;
               }
               const images = turn.images.map((image) =>
-                image.taskId === taskId
+                !image.removed && image.taskId === taskId
                   ? { ...image, status: "loading" as const, error: undefined, taskStatus: "running" as const, startTime: image.startTime || Date.now() }
                   : image,
               );

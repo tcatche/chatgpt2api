@@ -234,7 +234,6 @@ class ImageStorageService:
         extension: str = ".png",
         content_type: str = "image/png",
     ) -> StoredImage:
-        config.cleanup_old_images()
         if config.image_webp_output and not prefix and extension != ".webp":
             encoded = _encode_webp(image_data)
             if encoded is not None:

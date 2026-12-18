@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from services.config import DATA_DIR
+from services.image_sqlite_store import ImageSQLiteStore, get_image_sqlite_store, is_sqlite_image_store
 from services.image_tags_service import rel_from_public_url
 
 
@@ -57,12 +58,17 @@ class ImageConversationService:
     每个会话单独存一个文件，更新某个会话时不再重写全部会话。
     """
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, sqlite_store: ImageSQLiteStore | None = None):
         self.path = path
         self._lock = threading.RLock()
+        self._sqlite = sqlite_store
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._lock:
-            self._items = self._load_locked()
+            if self._sqlite is not None:
+                # SQLite 模式不把全量会话常驻内存，按需查询 summary_json / refs_json / payload_json
+                self._items: dict[str, dict[str, Any]] = {}
+            else:
+                self._items = self._load_locked()
 
     @property
     def directory(self) -> Path:
@@ -71,6 +77,8 @@ class ImageConversationService:
 
     def list_conversations(self, identity: dict[str, object]) -> dict[str, Any]:
         owner = _owner_id(identity)
+        if self._sqlite is not None:
+            return {"items": self._sqlite.list_conversation_summaries(owner)}
         with self._lock:
             items = [
                 self._summary(item)
@@ -82,9 +90,24 @@ class ImageConversationService:
 
     def list_image_refs(self) -> list[dict[str, Any]]:
         """列出所有会话的结果图引用，供图片管理按会话筛选/删除使用（与登录身份无关）。"""
+        if self._sqlite is not None:
+            refs: list[dict[str, Any]] = []
+            for row in self._sqlite.list_conversation_refs_rows():
+                paths = list(row["refs"].get("results") or [])
+                if not paths:
+                    continue
+                refs.append({
+                    "conversation_id": row["conversation_id"],
+                    "title": row["title"],
+                    "owner_id": row["owner_id"],
+                    "updated_at": row["updated_at"],
+                    "filenames": [Path(rel).name for rel in paths],
+                    "paths": paths,
+                })
+            return refs
         with self._lock:
             items = list(self._items.values())
-        refs: list[dict[str, Any]] = []
+        refs = []
         for item in items:
             turns = item.get("turns") if isinstance(item.get("turns"), list) else []
             filenames: list[str] = []
@@ -114,12 +137,31 @@ class ImageConversationService:
             })
         return refs
 
+    def get_conversation_owners(self, conversation_id: str) -> set[str]:
+        """查询某个裸 conversation_id 对应的所有 owner_id，用于防止跨用户同 ID 破坏性误删。"""
+        target = _clean(conversation_id)
+        if not target:
+            return set()
+        if self._sqlite is not None:
+            return {row["owner_id"] for row in self._sqlite.list_conversation_refs_rows(target)}
+        with self._lock:
+            return {
+                _clean(item.get("owner_id"))
+                for item in self._items.values()
+                if _clean(item.get("id")) == target
+            }
+
     def get_conversation_paths(self, conversation_id: str) -> list[str]:
         """取某个会话引用的结果图相对路径（精确到目录，避免同名文件误伤）。"""
         target = _clean(conversation_id)
         if not target:
             return []
-        paths: list[str] = []
+        if self._sqlite is not None:
+            paths: list[str] = []
+            for row in self._sqlite.list_conversation_refs_rows(target):
+                paths.extend(row["refs"].get("results") or [])
+            return paths
+        paths = []
         with self._lock:
             items = list(self._items.values())
         for item in items:
@@ -140,7 +182,12 @@ class ImageConversationService:
 
     def all_referenced_paths(self) -> set[str]:
         """所有未删除的结果图相对路径集合，用于识别「未关联」的磁盘文件。"""
-        referenced: set[str] = set()
+        if self._sqlite is not None:
+            referenced: set[str] = set()
+            for row in self._sqlite.list_conversation_refs_rows():
+                referenced.update(row["refs"].get("results") or [])
+            return referenced
+        referenced = set()
         with self._lock:
             items = list(self._items.values())
         for item in items:
@@ -159,7 +206,13 @@ class ImageConversationService:
 
     def all_prompt_reference_paths(self) -> set[str]:
         """所有会话提示词里引用的参考图/遮罩图相对路径，按会话删除生成图时跳过保护。"""
-        referenced: set[str] = set()
+        if self._sqlite is not None:
+            referenced: set[str] = set()
+            for row in self._sqlite.list_conversation_refs_rows():
+                referenced.update(row["refs"].get("references") or [])
+                referenced.update(row["refs"].get("masks") or [])
+            return referenced
+        referenced = set()
         with self._lock:
             items = list(self._items.values())
         for item in items:
@@ -178,12 +231,18 @@ class ImageConversationService:
         return referenced
 
     def count_path_owners(self) -> dict[str, int]:
-        """统计每个相对路径被多少个会话引用，用于按路径判定共用文件。"""
-        owners: dict[str, set[str]] = {}
+        """统计每个相对路径被多少个会话引用，按 (owner_id, conversation_id) 判定共用文件。"""
+        owners: dict[str, set[tuple[str, str]]] = {}
+        if self._sqlite is not None:
+            for row in self._sqlite.list_conversation_refs_rows():
+                conv_key = (row["owner_id"], row["conversation_id"])
+                for rel in row["refs"].get("results") or []:
+                    owners.setdefault(rel, set()).add(conv_key)
+            return {rel: len(ids) for rel, ids in owners.items()}
         with self._lock:
             items = list(self._items.values())
         for item in items:
-            conversation_id = _clean(item.get("id"))
+            conv_key = (_clean(item.get("owner_id")), _clean(item.get("id")))
             turns = item.get("turns") if isinstance(item.get("turns"), list) else []
             for turn in turns:
                 if not isinstance(turn, dict):
@@ -194,7 +253,7 @@ class ImageConversationService:
                         continue
                     rel = rel_from_public_url(image.get("url"))
                     if rel:
-                        owners.setdefault(rel, set()).add(conversation_id)
+                        owners.setdefault(rel, set()).add(conv_key)
         return {rel: len(ids) for rel, ids in owners.items()}
 
     def mark_images_removed(self, rel_paths: list[str], conversation_id: str = "") -> int:
@@ -207,6 +266,8 @@ class ImageConversationService:
         if not wanted:
             return 0
         only_conversation = _clean(conversation_id)
+        if self._sqlite is not None:
+            return self._sqlite.mark_images_removed(wanted, only_conversation)
         marked = 0
         with self._lock:
             for key, item in list(self._items.items()):
@@ -248,7 +309,11 @@ class ImageConversationService:
 
     def get_conversation(self, identity: dict[str, object], conversation_id: str) -> dict[str, Any] | None:
         owner = _owner_id(identity)
-        key = _conversation_key(owner, _clean(conversation_id))
+        conv_id = _clean(conversation_id)
+        if self._sqlite is not None:
+            item = self._sqlite.get_conversation(owner, conv_id)
+            return self._public(item) if item is not None else None
+        key = _conversation_key(owner, conv_id)
         with self._lock:
             item = self._items.get(key)
             if item is None:
@@ -257,6 +322,9 @@ class ImageConversationService:
 
     def save_conversations(self, identity: dict[str, object], conversations: list[dict[str, Any]]) -> dict[str, Any]:
         owner = _owner_id(identity)
+        if self._sqlite is not None:
+            saved = self._sqlite.save_conversations(owner, conversations)
+            return {"ok": True, "count": saved}
         saved = 0
         with self._lock:
             for raw in conversations:
@@ -282,7 +350,11 @@ class ImageConversationService:
 
     def rename_conversation(self, identity: dict[str, object], conversation_id: str, title: str) -> dict[str, Any]:
         owner = _owner_id(identity)
-        key = _conversation_key(owner, _clean(conversation_id))
+        conv_id = _clean(conversation_id)
+        if self._sqlite is not None:
+            self._sqlite.rename_conversation(owner, conv_id, title)
+            return {"ok": True}
+        key = _conversation_key(owner, conv_id)
         with self._lock:
             current = self._items.get(key)
             if current is not None:
@@ -293,7 +365,11 @@ class ImageConversationService:
 
     def delete_conversation(self, identity: dict[str, object], conversation_id: str) -> dict[str, Any]:
         owner = _owner_id(identity)
-        key = _conversation_key(owner, _clean(conversation_id))
+        conv_id = _clean(conversation_id)
+        if self._sqlite is not None:
+            self._sqlite.delete_conversation(owner, conv_id)
+            return {"ok": True}
+        key = _conversation_key(owner, conv_id)
         with self._lock:
             if self._items.pop(key, None) is not None:
                 self._delete_item_file_locked(key)
@@ -301,6 +377,9 @@ class ImageConversationService:
 
     def clear_conversations(self, identity: dict[str, object]) -> dict[str, Any]:
         owner = _owner_id(identity)
+        if self._sqlite is not None:
+            self._sqlite.clear_conversations(owner)
+            return {"ok": True}
         with self._lock:
             owned_keys = [key for key, item in self._items.items() if item.get("owner_id") == owner]
             for key in owned_keys:
@@ -409,4 +488,12 @@ class ImageConversationService:
             pass
 
 
-image_conversation_service = ImageConversationService(DATA_DIR / "image_conversations.json")
+def _create_default_conversation_service() -> ImageConversationService:
+    sqlite_store: ImageSQLiteStore | None = None
+    if is_sqlite_image_store():
+        sqlite_store = get_image_sqlite_store()
+        sqlite_store.ensure_migrated_from_json(DATA_DIR)
+    return ImageConversationService(DATA_DIR / "image_conversations.json", sqlite_store=sqlite_store)
+
+
+image_conversation_service = _create_default_conversation_service()

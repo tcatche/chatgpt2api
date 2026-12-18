@@ -186,6 +186,14 @@ class ImageListConversationTests(unittest.TestCase):
                     owners[rel] = owners.get(rel, 0) + 1
             return owners
 
+        def _owners_of(conversation_id: str) -> set[str]:
+            return {
+                str(ref.get("owner_id") or "u1")
+                for ref in refs
+                if str(ref.get("conversation_id")) == conversation_id
+            }
+
+        conversations.get_conversation_owners.side_effect = _owners_of
         conversations.get_conversation_paths.side_effect = _paths_of
         conversations.all_referenced_paths.side_effect = _all_referenced
         conversations.all_prompt_reference_paths.return_value = set(prompt_refs or set())
@@ -343,6 +351,23 @@ class ImageListConversationTests(unittest.TestCase):
         # ref.png 被提示词引用，不删磁盘文件；只删纯生成图 gen.png
         self.assertEqual(removed, {"removed": 1})
         self.assertEqual(storage.deleted, ["2026/10/13/gen.png"])
+
+    def test_delete_by_conversation_rejects_ambiguous_multi_owner_id(self) -> None:
+        from fastapi import HTTPException
+
+        refs = [
+            {"conversation_id": "c1", "owner_id": "u1", "title": "A", "updated_at": "2026-10-13T01:00:00.000Z", "filenames": ["a.png"]},
+            {"conversation_id": "c1", "owner_id": "u2", "title": "B", "updated_at": "2026-10-13T02:00:00.000Z", "filenames": ["b.png"]},
+        ]
+        storage = self.use(refs, [
+            storage_item("2026/10/13/a.png", "2026-10-13"),
+            storage_item("2026/10/13/b.png", "2026-10-13"),
+        ])
+
+        with self.assertRaises(HTTPException) as ctx:
+            image_service.delete_images(conversation_id="c1")
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertEqual(storage.deleted, [])
 
     def test_list_images_backend_pagination_and_tags(self) -> None:
         items = [

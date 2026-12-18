@@ -116,6 +116,15 @@ function normalizeStoredImage(image: StoredImage): StoredImage {
     elapsedUpdatedAt: typeof image.elapsedUpdatedAt === "number" ? image.elapsedUpdatedAt : undefined,
     durationMs: typeof image.durationMs === "number" ? image.durationMs : undefined,
   };
+  // 历史脏数据兜底：已删除的图片一律规范为 error，避免优先落入 success 分支渲染成坏图
+  if (normalized.removed) {
+    return {
+      ...normalized,
+      status: "error",
+      taskStatus: undefined,
+      error: normalized.error || "图片已在图片管理中删除",
+    };
+  }
   if (image.status === "loading" || image.status === "error" || image.status === "success") {
     return normalized;
   }

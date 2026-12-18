@@ -18,8 +18,14 @@ from urllib.parse import quote, unquote, urlencode
 from curl_cffi import requests
 
 from services.config import BASE_DIR, CONFIG_FILE, DATA_DIR, config, load_backup_state, save_backup_state
+from services.image_sqlite_store import (
+    _conversation_filename,
+    get_image_sqlite_store,
+    image_store_backend,
+    is_sqlite_image_store,
+)
 from services.image_storage_service import IMAGE_INDEX_FILE, WebDAVClient
-from services.image_tags_service import TAGS_FILE
+from services.image_tags_service import TAGS_FILE, load_tags
 
 
 def _utc_now() -> datetime:
@@ -801,12 +807,34 @@ class BackupService:
 
     def _build_backup_archive(self, settings: dict[str, object], *, trigger: str) -> bytes:
         include = settings.get("include") if isinstance(settings.get("include"), dict) else {}
+        use_sqlite = is_sqlite_image_store()
+        include_tasks = bool(include.get("image_tasks"))
+        include_conversations = bool(include.get("image_conversations"))
+        include_images = bool(include.get("images"))
+        # 标签与收藏体量极小但用户价值高，勾选任务/会话/图片任意一项即默认纳入备份
+        include_tags = include_tasks or include_conversations or include_images
+        sqlite_snapshot = (
+            get_image_sqlite_store().export_snapshot(
+                include_tasks=include_tasks,
+                include_conversations=include_conversations,
+                include_tags=include_tags,
+            )
+            if use_sqlite and (include_tasks or include_conversations or include_tags)
+            else None
+        )
         metadata = {
             "version": 2,
             "created_at": _iso_now(),
             "trigger": trigger,
             "app_version": config.app_version,
             "storage_backend": config.get_storage_backend().get_backend_info(),
+            "image_store_backend": image_store_backend(),
+            "components": {
+                "image_tasks": include_tasks,
+                "image_conversations": include_conversations,
+                "image_tags": include_tags,
+                "images": include_images,
+            },
         }
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
@@ -819,20 +847,62 @@ class BackupService:
                 self._add_file_to_archive(archive, DATA_DIR / "sub2api_config.json", "data/sub2api_config.json")
             if include.get("logs"):
                 self._add_file_to_archive(archive, DATA_DIR / "logs.jsonl", "data/logs.jsonl")
-            if include.get("image_tasks"):
-                self._add_file_to_archive(archive, DATA_DIR / "image_tasks.json", "data/image_tasks.json")
+            if include_tasks:
+                if sqlite_snapshot is not None:
+                    self._add_bytes_to_archive(
+                        archive,
+                        "data/image_tasks.json",
+                        _json_bytes({"tasks": sqlite_snapshot["tasks"]}),
+                    )
+                else:
+                    self._add_file_to_archive(archive, DATA_DIR / "image_tasks.json", "data/image_tasks.json")
                 self._add_file_to_archive(archive, IMAGE_INDEX_FILE, "data/image_index.json")
-            if include.get("image_conversations"):
-                self._add_file_to_archive(
-                    archive,
-                    DATA_DIR / "image_conversations.json",
-                    "data/image_conversations.json",
-                )
-                self._add_directory_to_archive(
-                    archive,
-                    DATA_DIR / "image_conversations",
-                    "data/image_conversations",
-                )
+            if include_conversations:
+                if sqlite_snapshot is not None:
+                    conversations_list = sqlite_snapshot["conversations"]
+                    if conversations_list:
+                        for item in conversations_list:
+                            owner_id = str(item.get("owner_id") or "").strip() or "anonymous"
+                            conv_id = str(item.get("id") or "").strip()
+                            if not conv_id:
+                                continue
+                            self._add_bytes_to_archive(
+                                archive,
+                                f"data/image_conversations/{_conversation_filename(owner_id, conv_id)}",
+                                _json_bytes(item),
+                            )
+                    else:
+                        # 零会话时写出显式空快照，确保后续 --replace 覆盖恢复能正确清空目标会话表
+                        self._add_bytes_to_archive(
+                            archive,
+                            "data/image_conversations.json",
+                            _json_bytes({"conversations": []}),
+                        )
+                else:
+                    self._add_file_to_archive(
+                        archive,
+                        DATA_DIR / "image_conversations.json",
+                        "data/image_conversations.json",
+                    )
+                    self._add_directory_to_archive(
+                        archive,
+                        DATA_DIR / "image_conversations",
+                        "data/image_conversations",
+                        only_suffix=".json",
+                    )
+            if include_tags:
+                if sqlite_snapshot is not None:
+                    self._add_bytes_to_archive(
+                        archive,
+                        "data/image_tags.json",
+                        _json_bytes(sqlite_snapshot["tags"]),
+                    )
+                else:
+                    self._add_bytes_to_archive(
+                        archive,
+                        "data/image_tags.json",
+                        _json_bytes(load_tags()),
+                    )
             if include.get("accounts_snapshot"):
                 self._add_bytes_to_archive(
                     archive,
@@ -845,8 +915,7 @@ class BackupService:
                     "snapshots/auth_keys.json",
                     _json_bytes(config.get_storage_backend().load_auth_keys()),
                 )
-            if include.get("images"):
-                self._add_file_to_archive(archive, TAGS_FILE, "data/image_tags.json")
+            if include_images:
                 self._add_directory_to_archive(archive, config.images_dir, "data/images")
         return buffer.getvalue()
 
@@ -861,11 +930,20 @@ class BackupService:
             return
         archive.add(source, arcname=arcname)
 
-    def _add_directory_to_archive(self, archive: tarfile.TarFile, source_dir: Path, arcname_root: str) -> None:
+    def _add_directory_to_archive(
+        self,
+        archive: tarfile.TarFile,
+        source_dir: Path,
+        arcname_root: str,
+        *,
+        only_suffix: str = "",
+    ) -> None:
         if not source_dir.exists() or not source_dir.is_dir():
             return
         for path in sorted(source_dir.rglob("*")):
             if path.is_file():
+                if only_suffix and not path.name.endswith(only_suffix):
+                    continue
                 relative = path.relative_to(source_dir).as_posix()
                 archive.add(path, arcname=f"{arcname_root}/{relative}")
 

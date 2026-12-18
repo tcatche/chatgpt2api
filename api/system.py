@@ -23,7 +23,7 @@ from services.image_service import (
 )
 from services.image_model_service import get_image_model_catalog, refresh_image_model_catalog
 from services.image_storage_service import ImageStorageError, image_storage_service
-from services.image_tags_service import FAVORITE_TAG, delete_tag, get_all_tags, get_tags, get_tags_many, rel_from_public_url, set_tags
+from services.image_tags_service import FAVORITE_TAG, delete_tag, get_all_tags, get_tags_many, rel_from_public_url, set_tags, toggle_tag
 from services.log_service import log_service
 from services.proxy_service import proxy_settings, test_clearance, test_proxy
 
@@ -126,7 +126,8 @@ def create_router(app_version: str) -> APIRouter:
     ):
         require_admin(authorization)
         tag_list = [item.strip() for item in tags.split(",") if item.strip()] if tags else None
-        return list_images(
+        return await run_in_threadpool(
+            list_images,
             resolve_image_base_url(request),
             start_date=start_date.strip(),
             end_date=end_date.strip(),
@@ -147,7 +148,8 @@ def create_router(app_version: str) -> APIRouter:
     @router.post("/api/images/delete")
     async def delete_images_endpoint(body: ImageDeleteRequest, authorization: str | None = Header(default=None)):
         require_admin(authorization)
-        return delete_images(
+        return await run_in_threadpool(
+            delete_images,
             body.paths,
             start_date=body.start_date.strip(),
             end_date=body.end_date.strip(),
@@ -300,7 +302,7 @@ def create_router(app_version: str) -> APIRouter:
     @router.get("/api/images/tags")
     async def list_image_tags(authorization: str | None = Header(default=None)):
         require_admin(authorization)
-        return {"tags": get_all_tags()}
+        return {"tags": await run_in_threadpool(get_all_tags)}
 
     @router.post("/api/images/tags")
     async def update_image_tags(body: ImageTagsRequest, authorization: str | None = Header(default=None)):
@@ -308,24 +310,25 @@ def create_router(app_version: str) -> APIRouter:
         rel = body.path.strip().lstrip("/")
         if not rel:
             raise HTTPException(status_code=400, detail={"error": "path is required"})
-        tags = set_tags(rel, body.tags)
+        tags = await run_in_threadpool(set_tags, rel, body.tags)
         return {"ok": True, "tags": tags}
 
     @router.delete("/api/images/tags/{tag}")
     async def delete_image_tag(tag: str, authorization: str | None = Header(default=None)):
         require_admin(authorization)
-        count = delete_tag(tag)
+        count = await run_in_threadpool(delete_tag, tag)
         return {"ok": True, "removed_from": count}
 
     @router.post("/api/images/tags/lookup")
     async def lookup_image_tags(body: ImageTagsLookupRequest, authorization: str | None = Header(default=None)):
         require_admin(authorization)
-        items = []
+        pairs: list[tuple[str, str]] = []
         for url in body.urls[:2000]:
             rel = rel_from_public_url(url)
-            if not rel:
-                continue
-            items.append({"url": url, "rel": rel, "tags": get_tags(rel)})
+            if rel:
+                pairs.append((url, rel))
+        tags_map = await run_in_threadpool(get_tags_many, [rel for _, rel in pairs]) if pairs else {}
+        items = [{"url": url, "rel": rel, "tags": tags_map.get(rel, [])} for url, rel in pairs]
         return {"items": items}
 
     @router.post("/api/images/favorite")
@@ -334,10 +337,7 @@ def create_router(app_version: str) -> APIRouter:
         rel = rel_from_public_url(body.url)
         if not rel:
             raise HTTPException(status_code=400, detail={"error": "url is required"})
-        tags = [t for t in get_tags(rel) if t != FAVORITE_TAG]
-        if body.favorite:
-            tags.append(FAVORITE_TAG)
-        tags = set_tags(rel, tags)
+        tags = await run_in_threadpool(toggle_tag, rel, FAVORITE_TAG, bool(body.favorite))
         return {"ok": True, "rel": rel, "favorite": FAVORITE_TAG in tags, "tags": tags}
 
     @router.get("/api/images/storage")

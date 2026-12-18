@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { compressAllImages, deleteImageTag, deleteManagedImages, deleteToTarget, downloadImages, downloadSingleImage, fetchImageStorage, fetchImageTags, fetchManagedImages, setImageTags, type ImageStorageStats, type ManagedImage, type ManagedImageConversation } from "@/lib/api";
+import { compressAllImages, deleteImageTag, deleteManagedImages, deleteToTarget, downloadImages, downloadSingleImage, fetchImageStorage, fetchImageTags, fetchManagedImages, setImageFavorite, setImageTags, type ImageStorageStats, type ManagedImage, type ManagedImageConversation } from "@/lib/api";
 import { useAuthGuard } from "@/lib/use-auth-guard";
 import { cn } from "@/lib/utils";
 
@@ -381,10 +381,22 @@ function ImageManagerContent() {
 
   const isFavorite = (item: ManagedImage) => (item.tags ?? []).includes(FAVORITE_TAG);
 
-  const handleToggleFavorite = (item: ManagedImage) => {
-    const tags = item.tags ?? [];
-    const nextTags = isFavorite(item) ? tags.filter((tag) => tag !== FAVORITE_TAG) : [...tags, FAVORITE_TAG];
-    void handleSetTags(item, nextTags);
+  const handleToggleFavorite = async (item: ManagedImage) => {
+    const previousTags = item.tags ?? [];
+    const nextFavorite = !isFavorite(item);
+    const optimisticTags = nextFavorite
+      ? Array.from(new Set([...previousTags, FAVORITE_TAG]))
+      : previousTags.filter((tag) => tag !== FAVORITE_TAG);
+    setItems((prev) => prev.map((i) => i.rel === item.rel ? { ...i, tags: optimisticTags } : i));
+    try {
+      const result = await setImageFavorite(item.url, nextFavorite);
+      setItems((prev) => prev.map((i) => i.rel === item.rel ? { ...i, tags: result.tags } : i));
+      const tagsData = await fetchImageTags();
+      setAllTags(tagsData.tags);
+    } catch (error) {
+      setItems((prev) => prev.map((i) => i.rel === item.rel ? { ...i, tags: previousTags } : i));
+      toast.error(error instanceof Error ? error.message : "收藏操作失败");
+    }
   };
 
   const [pressingTag, setPressingTag] = useState<string | null>(null);

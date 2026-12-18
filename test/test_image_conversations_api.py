@@ -48,8 +48,15 @@ class ImageConversationsApiTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
+        orig_path = svc_mod.image_conversation_service.path
+        orig_items = svc_mod.image_conversation_service._items
+        orig_sqlite = svc_mod.image_conversation_service._sqlite
+        self.addCleanup(setattr, svc_mod.image_conversation_service, "path", orig_path)
+        self.addCleanup(setattr, svc_mod.image_conversation_service, "_items", orig_items)
+        self.addCleanup(setattr, svc_mod.image_conversation_service, "_sqlite", orig_sqlite)
         svc_mod.image_conversation_service.path = Path(self._tmp.name) / "image_conversations.json"
         svc_mod.image_conversation_service._items = {}
+        svc_mod.image_conversation_service._sqlite = None
         app = FastAPI()
         app.include_router(create_router())
         self.client = TestClient(app)

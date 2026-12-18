@@ -366,6 +366,13 @@ def delete_images(paths: list[str] | None = None, start_date: str = "", end_date
                 if _normalize_rel(str(item["path"])) not in referenced
             ]
         else:
+            # 防止多个不同用户恰好拥有相同 conversation_id 时按裸 ID 误删他人会话图片
+            owners = image_conversation_service.get_conversation_owners(conversation_id)
+            if len(owners) > 1:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"error": f"存在多个用户共用会话 ID（{conversation_id}），已中止删除以防误删"},
+                )
             # 相对路径被别的会话引用，或被任意会话提示词作为参考图/遮罩引用时，只标记当前会话，不删磁盘文件
             path_owners = image_conversation_service.count_path_owners()
             prompt_refs = image_conversation_service.all_prompt_reference_paths()
@@ -596,20 +603,26 @@ def _auto_cleanup_worker(stop_event: threading.Event) -> None:
         min_free_mb = 500
 
     while True:
-        try:
-            image_storage_service.sync_index_from_disk()
-            config.cleanup_old_images()
-            cleanup_image_thumbnails()
+        for step_name, step_fn in (
+            ("sync_index", image_storage_service.sync_index_from_disk),
+            ("cleanup_old_images", config.cleanup_old_images),
+            ("cleanup_thumbnails", cleanup_image_thumbnails),
+        ):
+            try:
+                step_fn()
+            except Exception as exc:
+                logger.warning({"event": "image_auto_cleanup_error", "step": step_name, "error": str(exc)})
             if stop_event.is_set():
                 return
+        try:
             usage = shutil.disk_usage(config.images_dir)
             free_mb = usage.free // (1024 * 1024)
             if free_mb < min_free_mb:
                 logger.info({"event": "image_auto_cleanup", "free_mb": free_mb, "min_free_mb": min_free_mb})
                 result = delete_to_target(min_free_mb)
                 logger.info({"event": "image_auto_cleanup_done", **result})
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning({"event": "image_auto_cleanup_error", "step": "disk_quota", "error": str(exc)})
         if stop_event.wait(1800):  # 每30分钟
             return
 

@@ -20,6 +20,7 @@ class FakeImageTaskService:
         self.generation_calls = []
         self.edit_calls = []
         self.batch_calls = []
+        self.cancel_calls = []
 
     def submit_generation(self, identity, **kwargs):
         self.generation_calls.append((identity, kwargs))
@@ -71,6 +72,10 @@ class FakeImageTaskService:
             ],
             "missing_ids": [task_id for task_id in ids if task_id == "missing"],
         }
+
+    def cancel_tasks(self, identity, ids):
+        self.cancel_calls.append((identity, ids))
+        return {"cancelled": len(ids), "skipped": 0, "cancelled_ids": list(ids), "missing_ids": []}
 
 
 class ImageTasksApiTests(unittest.TestCase):
@@ -190,6 +195,19 @@ class ImageTasksApiTests(unittest.TestCase):
         # 请求体传 id 不受 URL 长度限制，150 条都要原样交给服务
         self.assertEqual([item["id"] for item in payload["items"]], long_ids)
         self.assertEqual(payload["missing_ids"], [])
+
+    def test_cancel_tasks_passes_ids_to_service(self):
+        response = self.client.post(
+            "/api/image-tasks/cancel",
+            headers=AUTH_HEADERS,
+            json={"ids": ["task-1", "task-2"]},
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual(payload["cancelled"], 2)
+        self.assertEqual(payload["cancelled_ids"], ["task-1", "task-2"])
+        self.assertEqual(self.fake_service.cancel_calls[-1][1], ["task-1", "task-2"])
 
     def test_create_batch_tasks_parses_reference_urls(self):
         response = self.client.post(

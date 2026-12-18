@@ -330,5 +330,81 @@ class ImageTaskServiceTests(unittest.TestCase):
         self.assertEqual(state["max_running"], 2)
 
 
+    def test_cancel_queued_task_prevents_execution(self):
+        started = threading.Event()
+        gate = threading.Event()
+        calls: list[str] = []
+
+        def handler(payload):
+            calls.append(str(payload.get("prompt") or ""))
+            if payload.get("prompt") == "first":
+                started.set()
+                gate.wait(timeout=3.0)
+            return {"data": [{"url": "http://example.test/image.png"}]}
+
+        with tempfile.TemporaryDirectory() as tmp_dir, mock.patch.dict(config.data, {"image_max_concurrency": 1}):
+            service = self.make_service(Path(tmp_dir) / "image_tasks.json", handler)
+            service.submit_generation(OWNER, client_task_id="first", prompt="first", model="gpt-image-2", size=None, base_url="http://local.test")
+            service.submit_generation(OWNER, client_task_id="second", prompt="second", model="gpt-image-2", size=None, base_url="http://local.test")
+            self.assertTrue(started.wait(timeout=2.0))
+            self.assertEqual(service.list_tasks(OWNER, ["second"])["items"][0]["status"], "queued")
+
+            result = service.cancel_tasks(OWNER, ["second"])
+            self.assertEqual(result["cancelled"], 1)
+            gate.set()
+            wait_for_task(service, OWNER, "first", "success")
+            time.sleep(0.15)
+
+            task = service.list_tasks(OWNER, ["second"])["items"][0]
+            self.assertEqual(task["status"], "error")
+            self.assertEqual(task["error"], "已取消")
+            self.assertEqual(calls, ["first"])
+
+    def test_cancel_running_task_discards_late_result(self):
+        started = threading.Event()
+        gate = threading.Event()
+
+        def handler(_payload):
+            started.set()
+            gate.wait(timeout=3.0)
+            return {"data": [{"url": "http://example.test/image.png"}]}
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            service = self.make_service(Path(tmp_dir) / "image_tasks.json", handler)
+            service.submit_generation(OWNER, client_task_id="running-task", prompt="cat", model="gpt-image-2", size=None, base_url="http://local.test")
+            self.assertTrue(started.wait(timeout=2.0))
+            wait_for_task(service, OWNER, "running-task", "running")
+
+            result = service.cancel_tasks(OWNER, ["running-task"])
+            self.assertEqual(result["cancelled"], 1)
+            gate.set()
+            time.sleep(0.15)
+
+            task = service.list_tasks(OWNER, ["running-task"])["items"][0]
+            self.assertEqual(task["status"], "error")
+            self.assertEqual(task["error"], "已取消")
+            self.assertEqual(task["data"], [])
+
+    def test_cancel_tasks_only_affects_owner(self):
+        started = threading.Event()
+        gate = threading.Event()
+
+        def handler(_payload):
+            started.set()
+            gate.wait(timeout=3.0)
+            return {"data": [{"url": "http://example.test/image.png"}]}
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            service = self.make_service(Path(tmp_dir) / "image_tasks.json", handler)
+            service.submit_generation(OWNER, client_task_id="owned-task", prompt="cat", model="gpt-image-2", size=None, base_url="http://local.test")
+            self.assertTrue(started.wait(timeout=2.0))
+
+            result = service.cancel_tasks(OTHER_OWNER, ["owned-task"])
+            self.assertEqual(result["cancelled"], 0)
+            self.assertEqual(result["missing_ids"], ["owned-task"])
+            gate.set()
+            wait_for_task(service, OWNER, "owned-task", "success")
+
+
 if __name__ == "__main__":
     unittest.main()

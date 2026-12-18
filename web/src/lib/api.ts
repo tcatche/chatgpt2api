@@ -602,6 +602,21 @@ export async function fetchImageTasks(ids: string[]) {
   };
 }
 
+export async function cancelImageTasks(ids: string[]) {
+  if (ids.length === 0) {
+    return { cancelled: 0, skipped: 0, cancelled_ids: [], missing_ids: [] };
+  }
+  return httpRequest<{
+    cancelled: number;
+    skipped: number;
+    cancelled_ids: string[];
+    missing_ids: string[];
+  }>("/api/image-tasks/cancel", {
+    method: "POST",
+    body: { ids },
+  });
+}
+
 export async function resumeImagePoll(taskId: string, extraTimeoutSecs = 30) {
   return httpRequest<ImageTask>(`/api/image-tasks/${encodeURIComponent(taskId)}/resume-poll`, {
     method: "POST",

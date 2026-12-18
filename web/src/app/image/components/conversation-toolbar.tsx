@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, Download, LoaderCircle, RotateCcw } from "lucide-react";
+import { ChevronDown, Download, LoaderCircle, RotateCcw, Square } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -158,6 +158,7 @@ export type ConversationToolbarProps = {
   onBatchRegenerate: (conversationId: string, turnIds: string[]) => void | Promise<void>;
   onBatchRegenerateErrors: (conversationId: string) => void | Promise<void>;
   onBatchRegenerateFavorites: (conversationId: string) => void | Promise<void>;
+  onCancelTasks: (conversationId: string) => void | Promise<void>;
   formatConversationTime: (value: string) => string;
   className?: string;
 };
@@ -168,12 +169,17 @@ export function ConversationToolbar({
   onBatchRegenerate,
   onBatchRegenerateErrors,
   onBatchRegenerateFavorites,
+  onCancelTasks,
   formatConversationTime,
   className,
 }: ConversationToolbarProps) {
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchSelection, setBatchSelection] = useState<string[]>([]);
   const [batchSubmitting, setBatchSubmitting] = useState(false);
+  // ref 同步锁：state 更新要等重渲染，连点两下时靠这个挡住第二次
+  const batchLockRef = useRef(false);
+  const [cancelSubmitting, setCancelSubmitting] = useState(false);
+  const cancelLockRef = useRef(false);
 
   useEffect(() => {
     if (!batchOpen) return;
@@ -207,6 +213,11 @@ export function ConversationToolbar({
         : 0),
     0,
   );
+  // 排队中/生成中的图片数量，用于显示「取消任务」按钮
+  const activeImageCount = conversation.turns.reduce(
+    (sum, turn) => sum + turn.images.filter((image) => image.status === "loading").length,
+    0,
+  );
   // 已收藏且生成成功的单张图，用于批量重生成收藏图
   const favoriteImageCount = conversation.turns.reduce(
     (sum, turn) =>
@@ -229,38 +240,56 @@ export function ConversationToolbar({
   };
 
   const handleBatchRegenerateErrors = async () => {
-    if (errorImageCount === 0) return;
+    if (batchLockRef.current || errorImageCount === 0) return;
+    batchLockRef.current = true;
     setBatchSubmitting(true);
     try {
       await onBatchRegenerateErrors(conversation.id);
       setBatchOpen(false);
       setBatchSelection([]);
     } finally {
+      batchLockRef.current = false;
       setBatchSubmitting(false);
     }
   };
 
   const handleBatchRegenerateFavorites = async () => {
-    if (favoriteImageCount === 0) return;
+    if (batchLockRef.current || favoriteImageCount === 0) return;
+    batchLockRef.current = true;
     setBatchSubmitting(true);
     try {
       await onBatchRegenerateFavorites(conversation.id);
       setBatchOpen(false);
       setBatchSelection([]);
     } finally {
+      batchLockRef.current = false;
       setBatchSubmitting(false);
     }
   };
 
   const handleBatchConfirm = async () => {
-    if (selectedTurns.length === 0) return;
+    if (batchLockRef.current || selectedTurns.length === 0) return;
+    batchLockRef.current = true;
     setBatchSubmitting(true);
     try {
       await onBatchRegenerate(conversation.id, selectedTurns.map((turn) => turn.id));
       setBatchOpen(false);
       setBatchSelection([]);
     } finally {
+      batchLockRef.current = false;
       setBatchSubmitting(false);
+    }
+  };
+
+  const handleCancelTasks = async () => {
+    if (cancelLockRef.current || activeImageCount === 0) return;
+    cancelLockRef.current = true;
+    setCancelSubmitting(true);
+    try {
+      await onCancelTasks(conversation.id);
+    } finally {
+      cancelLockRef.current = false;
+      setCancelSubmitting(false);
     }
   };
 
@@ -319,6 +348,20 @@ export function ConversationToolbar({
         <RotateCcw className="size-3" />
         <span className="hidden sm:inline">批量重新生成</span>
       </Button>
+      {activeImageCount > 0 ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-auto shrink-0 gap-1 rounded-full border-stone-200 bg-white px-2 py-1 text-[10px] font-medium text-stone-600 shadow-none hover:bg-rose-50 hover:text-rose-600 sm:px-2.5 sm:py-1.5 sm:text-[11px]"
+          title={`取消当前会话中排队和生成中的 ${activeImageCount} 个任务`}
+          disabled={cancelSubmitting}
+          onClick={() => void handleCancelTasks()}
+        >
+          {cancelSubmitting ? <LoaderCircle className="size-3 animate-spin" /> : <Square className="size-3" />}
+          <span className="hidden sm:inline">取消任务{activeImageCount > 0 ? `（${activeImageCount}）` : ""}</span>
+        </Button>
+      ) : null}
 
       <Dialog
         open={batchOpen}

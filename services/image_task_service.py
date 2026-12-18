@@ -24,6 +24,7 @@ TASK_STATUS_SUCCESS = "success"
 TASK_STATUS_ERROR = "error"
 TERMINAL_STATUSES = {TASK_STATUS_SUCCESS, TASK_STATUS_ERROR}
 UNFINISHED_STATUSES = {TASK_STATUS_QUEUED, TASK_STATUS_RUNNING}
+TASK_CANCELLED_MESSAGE = "已取消"
 # 过期任务清理的最小间隔：轮询与提交都会触发，必须节流，否则每次请求都要扫全库
 CLEANUP_INTERVAL_SECS = 60.0
 
@@ -266,6 +267,51 @@ class ImageTaskService:
                 missing_ids = []
             return {"items": items, "missing_ids": missing_ids}
 
+    def cancel_tasks(self, identity: dict[str, object], task_ids: list[str]) -> dict[str, Any]:
+        """取消当前用户的未完成任务：排队中的不再执行，运行中的结果作废。"""
+        owner = _owner_id(identity)
+        cancelled = 0
+        skipped = 0
+        cancelled_ids: list[str] = []
+        missing_ids: list[str] = []
+        now = _now_iso()
+        with self._lock:
+            for raw_id in task_ids:
+                task_id = _clean(raw_id)
+                if not task_id:
+                    continue
+                task = self._tasks.get(_task_key(owner, task_id))
+                if task is None:
+                    missing_ids.append(task_id)
+                    skipped += 1
+                    continue
+                if task.get("status") not in UNFINISHED_STATUSES:
+                    skipped += 1
+                    continue
+                task.update({
+                    "status": TASK_STATUS_ERROR,
+                    "error": TASK_CANCELLED_MESSAGE,
+                    "data": [],
+                    "cancelled": True,
+                    "updated_at": now,
+                    "updated_ts": time.time(),
+                })
+                cancelled += 1
+                cancelled_ids.append(task_id)
+            if cancelled:
+                self._save_locked()
+        return {
+            "cancelled": cancelled,
+            "skipped": skipped,
+            "cancelled_ids": cancelled_ids,
+            "missing_ids": missing_ids,
+        }
+
+    def _task_is_cancelled(self, key: str) -> bool:
+        with self._lock:
+            task = self._tasks.get(key)
+            return bool(task and task.get("cancelled"))
+
     def _submit(
         self,
         identity: dict[str, object],
@@ -378,10 +424,16 @@ class ImageTaskService:
         identity: dict[str, object],
         model: str,
     ) -> None:
-        started = time.time()
-        self._update_task(key, persist=False, status=TASK_STATUS_RUNNING, error="")
+        with self._lock:
+            task = self._tasks.get(key)
+            if task is None or task.get("cancelled"):
+                return
+            started = time.time()
+            self._update_task(key, persist=False, status=TASK_STATUS_RUNNING, error="")
         # 创建进度回调，每个步骤完成后更新任务状态
         def progress_callback(step: str) -> None:
+            if self._task_is_cancelled(key):
+                return
             if step == "image_stream_resolve_start":
                 self._update_task(key, persist=False, started_ts=time.time())
             self._update_task(key, persist=False, progress=step)
@@ -415,7 +467,10 @@ class ImageTaskService:
                 raise error
             usage = result.get("usage")
             duration_ms = int((time.time() - started) * 1000)
-            self._update_task(key, status=TASK_STATUS_SUCCESS, data=data, usage=usage, error="", duration_ms=duration_ms)
+            with self._lock:
+                if self._task_is_cancelled(key):
+                    return
+                self._update_task(key, status=TASK_STATUS_SUCCESS, data=data, usage=usage, error="", duration_ms=duration_ms)
             self._log_call(
                 identity,
                 mode,
@@ -431,9 +486,12 @@ class ImageTaskService:
             account_email = _clean(getattr(exc, "account_email", ""))
             conversation_id = _clean(getattr(exc, "conversation_id", ""))
             duration_ms = int((time.time() - started) * 1000)
-            self._update_task(key, status=TASK_STATUS_ERROR, error=error_message, data=[],
-                              duration_ms=duration_ms,
-                              **({"conversation_id": conversation_id} if conversation_id else {}))
+            with self._lock:
+                if self._task_is_cancelled(key):
+                    return
+                self._update_task(key, status=TASK_STATUS_ERROR, error=error_message, data=[],
+                                  duration_ms=duration_ms,
+                                  **({"conversation_id": conversation_id} if conversation_id else {}))
             self._log_call(
                 identity,
                 mode,
@@ -672,7 +730,10 @@ class ImageTaskService:
                 "",
                 int(time.time()),
             )["data"]
-            self._update_task(key, status=TASK_STATUS_SUCCESS, data=data, error="", duration_ms=int((time.time() - started) * 1000))
+            with self._lock:
+                if self._task_is_cancelled(key):
+                    return
+                self._update_task(key, status=TASK_STATUS_SUCCESS, data=data, error="", duration_ms=int((time.time() - started) * 1000))
             self._log_call(
                 identity,
                 mode,
@@ -685,7 +746,10 @@ class ImageTaskService:
         except Exception as exc:
             error_message = str(exc) or "resume poll failed"
             duration_ms = int((time.time() - started) * 1000)
-            self._update_task(key, status=TASK_STATUS_ERROR, error=error_message, data=[], duration_ms=duration_ms)
+            with self._lock:
+                if self._task_is_cancelled(key):
+                    return
+                self._update_task(key, status=TASK_STATUS_ERROR, error=error_message, data=[], duration_ms=duration_ms)
             self._log_call(
                 identity,
                 mode,

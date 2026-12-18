@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import {
+  cancelImageTasks,
   deleteManagedImages,
   fetchImageModelCatalog,
   fetchImageTasks,
@@ -563,6 +564,9 @@ async function recoverConversationHistory(items: ImageConversation[]) {
 function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
   // 提交节流：连点发送时忽略重复触发，避免并发创建多个会话
   const submitLockRef = useRef(false);
+  // 批量/生成类操作在点击瞬间加锁（ref 同步），React 状态还没重渲染也不会重复创建任务
+  const actionLocksRef = useRef<Set<string>>(new Set());
+  const batchExecutingRef = useRef(false);
   const didLoadQuotaRef = useRef(false);
   const conversationsRef = useRef<ImageConversationSummary[]>([]);
   const hydratedConversationsRef = useRef<Map<string, ImageConversation>>(new Map());
@@ -600,6 +604,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
   const [activeConversation, setActiveConversation] = useState<ImageConversation | null>(null);
   const [isConversationLoading, setIsConversationLoading] = useState(false);
   const [pendingBatch, setPendingBatch] = useState<PendingBatch | null>(null);
+  const [isExecutingBatch, setIsExecutingBatch] = useState(false);
   const [isLoadingHistory, setIsLoadingHistory] = useState(true);
   const [lightboxImages, setLightboxImages] = useState<ImageLightboxItem[]>([]);
   const [lightboxGroup, setLightboxGroup] = useState<{ turnId: string; kind: ImageLightboxGroupKind } | null>(null);
@@ -1743,11 +1748,22 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         const batchSize = 200;
         for (let start = 0; start < items.length; start += batchSize) {
           const chunk = items.slice(start, start + batchSize);
+          // 排队期间如果被用户取消了，图已经是 error，不再把这批任务提交出去
+          const latest = hydratedConversationsRef.current.get(conversationId) ?? snapshot;
+          const stillLoading = new Set(
+            latest.turns.flatMap((turn) =>
+              turn.images.filter((image) => image.status === "loading").map((image) => image.taskId || image.id),
+            ),
+          );
+          const pendingChunk = chunk.filter((item) => stillLoading.has(item.client_task_id));
+          if (pendingChunk.length === 0) {
+            continue;
+          }
           try {
-            await submitImageTaskBatch(chunk);
+            await submitImageTaskBatch(pendingChunk);
           } catch (error) {
             const message = error instanceof Error ? error.message : "任务提交失败";
-            await markImagesFailed(chunk.map((item) => item.client_task_id), message);
+            await markImagesFailed(pendingChunk.map((item) => item.client_task_id), message);
             toast.error(`任务提交失败：${message}`);
           }
         }
@@ -1854,64 +1870,22 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
 
   const handleRegenerateTurn = useCallback(
     async (conversationId: string, turnId: string) => {
-      const conversation = hydratedConversationsRef.current.get(conversationId) ?? null;
-      const sourceTurn = conversation?.turns.find((turn) => turn.id === turnId);
-      if (!conversation || !sourceTurn || !sourceTurn.prompt.trim()) {
+      const lockKey = `regenerate:${conversationId}:${turnId}`;
+      if (actionLocksRef.current.has(lockKey)) {
         return;
       }
+      actionLocksRef.current.add(lockKey);
+      try {
+        const conversation = hydratedConversationsRef.current.get(conversationId) ?? null;
+        const sourceTurn = conversation?.turns.find((turn) => turn.id === turnId);
+        if (!conversation || !sourceTurn || !sourceTurn.prompt.trim()) {
+          return;
+        }
 
-      const now = new Date().toISOString();
-      const nextTurnId = createId();
-      const count = Math.max(1, sourceTurn.count || sourceTurn.images.length || 1);
-      const nextTurn: ImageTurn = {
-        id: nextTurnId,
-        prompt: sourceTurn.prompt,
-        model: sourceTurn.model,
-        mode: sourceTurn.mode,
-        referenceImages: sourceTurn.referenceImages,
-        maskImages: sourceTurn.maskImages,
-        count,
-        size: sourceTurn.size,
-        ratio: sourceTurn.ratio,
-        tier: sourceTurn.tier,
-        quality: sourceTurn.quality,
-        images: createLoadingImages(nextTurnId, count),
-        createdAt: now,
-        status: "queued",
-      };
-      const nextConversation = {
-        ...conversation,
-        updatedAt: now,
-        turns: [...conversation.turns, nextTurn],
-      };
-
-      setSelectedConversationId(conversationId);
-      await persistConversation(nextConversation);
-      void runConversationQueue(conversationId);
-      toast.success("已加入重新生成队列");
-    },
-    [runConversationQueue],
-  );
-
-  const handleBatchRegenerate = useCallback(
-    async (conversationId: string, turnIds: string[]) => {
-      const conversation = hydratedConversationsRef.current.get(conversationId) ?? null;
-      if (!conversation) {
-        return;
-      }
-      const selectedIds = new Set(turnIds);
-      const sourceTurns = conversation.turns.filter(
-        (turn) => selectedIds.has(turn.id) && Boolean(turn.prompt.trim()),
-      );
-      if (sourceTurns.length === 0) {
-        return;
-      }
-
-      const now = new Date().toISOString();
-      const nextTurns: ImageTurn[] = sourceTurns.map((sourceTurn) => {
-        const nextTurnId = `${BATCH_REGENERATE_ID_PREFIX}${createId()}`;
+        const now = new Date().toISOString();
+        const nextTurnId = createId();
         const count = Math.max(1, sourceTurn.count || sourceTurn.images.length || 1);
-        return {
+        const nextTurn: ImageTurn = {
           id: nextTurnId,
           prompt: sourceTurn.prompt,
           model: sourceTurn.model,
@@ -1927,22 +1901,82 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
           createdAt: now,
           status: "queued",
         };
-      });
+        const nextConversation = {
+          ...conversation,
+          updatedAt: now,
+          turns: [...conversation.turns, nextTurn],
+        };
 
-      const nextConversation = {
-        ...conversation,
-        updatedAt: now,
-        turns: [...conversation.turns, ...nextTurns],
-      };
+        setSelectedConversationId(conversationId);
+        await persistConversation(nextConversation);
+        void runConversationQueue(conversationId);
+        toast.success("已加入重新生成队列");
+      } finally {
+        actionLocksRef.current.delete(lockKey);
+      }
+    },
+    [runConversationQueue],
+  );
 
-      // 一次性写入全部新轮次，再触发一次队列，避免逐条保存 + 多次入队
-      shouldStickToBottomRef.current = true;
-      const btn = scrollToLatestBtnRef.current;
-      if (btn) btn.style.display = "none";
-      setSelectedConversationId(conversationId);
-      await persistConversation(nextConversation);
-      void runConversationQueue(conversationId);
-      toast.success(`已加入 ${nextTurns.length} 个重新生成任务`);
+  const handleBatchRegenerate = useCallback(
+    async (conversationId: string, turnIds: string[]) => {
+      const lockKey = `batch-regenerate:${conversationId}`;
+      if (actionLocksRef.current.has(lockKey)) {
+        return;
+      }
+      actionLocksRef.current.add(lockKey);
+      try {
+        const conversation = hydratedConversationsRef.current.get(conversationId) ?? null;
+        if (!conversation) {
+          return;
+        }
+        const selectedIds = new Set(turnIds);
+        const sourceTurns = conversation.turns.filter(
+          (turn) => selectedIds.has(turn.id) && Boolean(turn.prompt.trim()),
+        );
+        if (sourceTurns.length === 0) {
+          return;
+        }
+
+        const now = new Date().toISOString();
+        const nextTurns: ImageTurn[] = sourceTurns.map((sourceTurn) => {
+          const nextTurnId = `${BATCH_REGENERATE_ID_PREFIX}${createId()}`;
+          const count = Math.max(1, sourceTurn.count || sourceTurn.images.length || 1);
+          return {
+            id: nextTurnId,
+            prompt: sourceTurn.prompt,
+            model: sourceTurn.model,
+            mode: sourceTurn.mode,
+            referenceImages: sourceTurn.referenceImages,
+            maskImages: sourceTurn.maskImages,
+            count,
+            size: sourceTurn.size,
+            ratio: sourceTurn.ratio,
+            tier: sourceTurn.tier,
+            quality: sourceTurn.quality,
+            images: createLoadingImages(nextTurnId, count),
+            createdAt: now,
+            status: "queued",
+          };
+        });
+
+        const nextConversation = {
+          ...conversation,
+          updatedAt: now,
+          turns: [...conversation.turns, ...nextTurns],
+        };
+
+        // 一次性写入全部新轮次，再触发一次队列，避免逐条保存 + 多次入队
+        shouldStickToBottomRef.current = true;
+        const btn = scrollToLatestBtnRef.current;
+        if (btn) btn.style.display = "none";
+        setSelectedConversationId(conversationId);
+        await persistConversation(nextConversation);
+        void runConversationQueue(conversationId);
+        toast.success(`已加入 ${nextTurns.length} 个重新生成任务`);
+      } finally {
+        actionLocksRef.current.delete(lockKey);
+      }
     },
     [runConversationQueue],
   );
@@ -1950,57 +1984,66 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
   // 批量重生成收藏图：每个轮次按收藏张数补出新任务，原图保留
   const handleBatchRegenerateFavorites = useCallback(
     async (conversationId: string) => {
-      const conversation = hydratedConversationsRef.current.get(conversationId) ?? null;
-      if (!conversation) {
+      const lockKey = `batch-favorites:${conversationId}`;
+      if (actionLocksRef.current.has(lockKey)) {
         return;
       }
+      actionLocksRef.current.add(lockKey);
+      try {
+        const conversation = hydratedConversationsRef.current.get(conversationId) ?? null;
+        if (!conversation) {
+          return;
+        }
 
-      const now = new Date().toISOString();
-      const nextTurns: ImageTurn[] = conversation.turns.flatMap((sourceTurn) => {
-        if (!sourceTurn.prompt.trim()) {
-          return [];
+        const now = new Date().toISOString();
+        const nextTurns: ImageTurn[] = conversation.turns.flatMap((sourceTurn) => {
+          if (!sourceTurn.prompt.trim()) {
+            return [];
+          }
+          const favoritedCount = sourceTurn.images.filter(
+            (image) => image.status === "success" && favoriteUrls[image.url ?? ""],
+          ).length;
+          if (favoritedCount === 0) {
+            return [];
+          }
+          const nextTurnId = `${BATCH_REGENERATE_ID_PREFIX}${createId()}`;
+          return [{
+            id: nextTurnId,
+            prompt: sourceTurn.prompt,
+            model: sourceTurn.model,
+            mode: sourceTurn.mode,
+            referenceImages: sourceTurn.referenceImages,
+            maskImages: sourceTurn.maskImages,
+            count: favoritedCount,
+            size: sourceTurn.size,
+            ratio: sourceTurn.ratio,
+            tier: sourceTurn.tier,
+            quality: sourceTurn.quality,
+            images: createLoadingImages(nextTurnId, favoritedCount),
+            createdAt: now,
+            status: "queued" as const,
+          }];
+        });
+        if (nextTurns.length === 0) {
+          return;
         }
-        const favoritedCount = sourceTurn.images.filter(
-          (image) => image.status === "success" && favoriteUrls[image.url ?? ""],
-        ).length;
-        if (favoritedCount === 0) {
-          return [];
-        }
-        const nextTurnId = `${BATCH_REGENERATE_ID_PREFIX}${createId()}`;
-        return [{
-          id: nextTurnId,
-          prompt: sourceTurn.prompt,
-          model: sourceTurn.model,
-          mode: sourceTurn.mode,
-          referenceImages: sourceTurn.referenceImages,
-          maskImages: sourceTurn.maskImages,
-          count: favoritedCount,
-          size: sourceTurn.size,
-          ratio: sourceTurn.ratio,
-          tier: sourceTurn.tier,
-          quality: sourceTurn.quality,
-          images: createLoadingImages(nextTurnId, favoritedCount),
-          createdAt: now,
-          status: "queued" as const,
-        }];
-      });
-      if (nextTurns.length === 0) {
-        return;
+
+        const nextConversation = {
+          ...conversation,
+          updatedAt: now,
+          turns: [...conversation.turns, ...nextTurns],
+        };
+
+        shouldStickToBottomRef.current = true;
+        const btn = scrollToLatestBtnRef.current;
+        if (btn) btn.style.display = "none";
+        setSelectedConversationId(conversationId);
+        await persistConversation(nextConversation);
+        void runConversationQueue(conversationId);
+        toast.success(`已加入 ${nextTurns.length} 个收藏图重新生成任务`);
+      } finally {
+        actionLocksRef.current.delete(lockKey);
       }
-
-      const nextConversation = {
-        ...conversation,
-        updatedAt: now,
-        turns: [...conversation.turns, ...nextTurns],
-      };
-
-      shouldStickToBottomRef.current = true;
-      const btn = scrollToLatestBtnRef.current;
-      if (btn) btn.style.display = "none";
-      setSelectedConversationId(conversationId);
-      await persistConversation(nextConversation);
-      void runConversationQueue(conversationId);
-      toast.success(`已加入 ${nextTurns.length} 个收藏图重新生成任务`);
     },
     [favoriteUrls, runConversationQueue],
   );
@@ -2008,97 +2051,174 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
   // 批量重跑失败图：只把 status=error 的单张结果换成 loading，成功的结果不动
   const handleBatchRegenerateErrors = useCallback(
     async (conversationId: string) => {
-      const conversation = hydratedConversationsRef.current.get(conversationId) ?? null;
-      if (!conversation) {
+      const lockKey = `batch-errors:${conversationId}`;
+      if (actionLocksRef.current.has(lockKey)) {
         return;
       }
-      const now = new Date().toISOString();
-      const replacedUrls: string[] = [];
-      let replacedCount = 0;
-      const turns = conversation.turns.map((turn) => {
-        if (!turn.prompt.trim()) {
-          return turn;
+      actionLocksRef.current.add(lockKey);
+      try {
+        const conversation = hydratedConversationsRef.current.get(conversationId) ?? null;
+        if (!conversation) {
+          return;
         }
-        let changed = false;
-        const images = turn.images.map((image) => {
-          // 已删除的图不参与批量重试，避免把主人主动删掉的图又生成回来
-          if (image.status !== "error" || image.removed) {
-            return image;
+        const now = new Date().toISOString();
+        const replacedUrls: string[] = [];
+        let replacedCount = 0;
+        const turns = conversation.turns.map((turn) => {
+          if (!turn.prompt.trim()) {
+            return turn;
           }
-          changed = true;
-          replacedCount += 1;
-          if (image.url) {
-            replacedUrls.push(image.url);
+          let changed = false;
+          const images = turn.images.map((image) => {
+            // 已删除的图不参与批量重试，避免把主人主动删掉的图又生成回来
+            if (image.status !== "error" || image.removed) {
+              return image;
+            }
+            changed = true;
+            replacedCount += 1;
+            if (image.url) {
+              replacedUrls.push(image.url);
+            }
+            const nextImageId = `${turn.id}-${createId()}`;
+            return { id: nextImageId, taskId: nextImageId, status: "loading" as const };
+          });
+          if (!changed) {
+            return turn;
           }
-          const nextImageId = `${turn.id}-${createId()}`;
-          return { id: nextImageId, taskId: nextImageId, status: "loading" as const };
+          const derived = deriveTurnStatus({ ...turn, status: "queued", images });
+          return { ...turn, ...derived, images };
         });
-        if (!changed) {
-          return turn;
+        if (replacedCount === 0) {
+          toast.message("没有需要重新生成的失败图片");
+          return;
         }
-        const derived = deriveTurnStatus({ ...turn, status: "queued", images });
-        return { ...turn, ...derived, images };
-      });
-      if (replacedCount === 0) {
-        toast.message("没有需要重新生成的失败图片");
-        return;
+        shouldStickToBottomRef.current = true;
+        const btn = scrollToLatestBtnRef.current;
+        if (btn) btn.style.display = "none";
+        await persistConversation({ ...conversation, updatedAt: now, turns });
+        await deleteCachedImageSources(replacedUrls);
+        void runConversationQueue(conversationId);
+        toast.success(`已重新提交 ${replacedCount} 张失败图片`);
+      } finally {
+        actionLocksRef.current.delete(lockKey);
       }
-      shouldStickToBottomRef.current = true;
-      const btn = scrollToLatestBtnRef.current;
-      if (btn) btn.style.display = "none";
-      await persistConversation({ ...conversation, updatedAt: now, turns });
-      await deleteCachedImageSources(replacedUrls);
-      void runConversationQueue(conversationId);
-      toast.success(`已重新提交 ${replacedCount} 张失败图片`);
     },
     [persistConversation, runConversationQueue],
   );
 
-  const handleRetryImage = useCallback(
-    async (conversationId: string, turnId: string, imageId: string) => {
-      const conversation = hydratedConversationsRef.current.get(conversationId) ?? null;
-      if (!conversation) {
+  // 取消当前会话里排队中/生成中的任务：保留提示词与参考图，把 loading 图标记为 error，之后可以重试
+  const handleCancelTasks = useCallback(
+    async (conversationId: string) => {
+      const lockKey = `cancel:${conversationId}`;
+      if (actionLocksRef.current.has(lockKey)) {
         return;
       }
-      const replacedImage = conversation.turns
-        .find((turn) => turn.id === turnId)
-        ?.images.find((image) => image.id === imageId);
+      actionLocksRef.current.add(lockKey);
+      try {
+        const conversation = hydratedConversationsRef.current.get(conversationId) ?? null;
+        if (!conversation) {
+          return;
+        }
+        const taskIds = Array.from(
+          new Set(
+            conversation.turns.flatMap((turn) =>
+              turn.images.flatMap((image) => (image.status === "loading" ? [image.taskId || image.id] : [])),
+            ),
+          ),
+        );
+        if (taskIds.length === 0) {
+          return;
+        }
+        const result = await cancelImageTasks(taskIds);
+        // 后端真正取消的 + 还没提交到后端的（missing）：本地标成已取消；已结束的任务留给轮询同步真实结果
+        const stoppedIds = new Set([...(result.cancelled_ids || []), ...(result.missing_ids || [])]);
+        if (stoppedIds.size === 0) {
+          toast.message("任务已结束，无需取消");
+          return;
+        }
+        await updateConversation(conversationId, (current) => {
+          const base = current ?? conversation;
+          const turns = base.turns.map((turn) => {
+            let changed = false;
+            const images = turn.images.map((image) => {
+              if (image.status !== "loading" || !stoppedIds.has(image.taskId || image.id)) {
+                return image;
+              }
+              changed = true;
+              return { id: image.id, status: "error" as const, error: "已取消" };
+            });
+            if (!changed) {
+              return turn;
+            }
+            const derived = deriveTurnStatus({ ...turn, images });
+            return { ...turn, ...derived, images };
+          });
+          return { ...base, updatedAt: new Date().toISOString(), turns };
+        });
+        toast.success(`已取消 ${result.cancelled} 个任务`);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "取消任务失败");
+      } finally {
+        actionLocksRef.current.delete(lockKey);
+      }
+    },
+    [updateConversation],
+  );
 
-      const now = new Date().toISOString();
-      const retryImageId = `${turnId}-${createId()}`;
-      const nextConversation = {
-        ...conversation,
-        updatedAt: now,
-        turns: conversation.turns.map((turn) => {
-          if (turn.id !== turnId) {
-            return turn;
-          }
-          if (!turn.prompt.trim()) {
-            return turn;
-          }
+  const handleRetryImage = useCallback(
+    async (conversationId: string, turnId: string, imageId: string) => {
+      const lockKey = `retry-image:${conversationId}:${turnId}:${imageId}`;
+      if (actionLocksRef.current.has(lockKey)) {
+        return;
+      }
+      actionLocksRef.current.add(lockKey);
+      try {
+        const conversation = hydratedConversationsRef.current.get(conversationId) ?? null;
+        if (!conversation) {
+          return;
+        }
+        const replacedImage = conversation.turns
+          .find((turn) => turn.id === turnId)
+          ?.images.find((image) => image.id === imageId);
 
-          const images = turn.images.map((image) =>
-            image.id === imageId
-              ? {
-                  id: retryImageId,
-                  taskId: retryImageId,
-                  status: "loading" as const,
-                }
-              : image,
-          );
-          const derived = deriveTurnStatus({ ...turn, status: "queued", images });
-          return {
-            ...turn,
-            ...derived,
-            images,
-          };
-        }),
-      };
+        const now = new Date().toISOString();
+        const retryImageId = `${turnId}-${createId()}`;
+        const nextConversation = {
+          ...conversation,
+          updatedAt: now,
+          turns: conversation.turns.map((turn) => {
+            if (turn.id !== turnId) {
+              return turn;
+            }
+            if (!turn.prompt.trim()) {
+              return turn;
+            }
 
-      setSelectedConversationId(conversationId);
-      await persistConversation(nextConversation);
-      await deleteCachedImageSources([replacedImage?.url]);
-      void runConversationQueue(conversationId);
+            const images = turn.images.map((image) =>
+              image.id === imageId
+                ? {
+                    id: retryImageId,
+                    taskId: retryImageId,
+                    status: "loading" as const,
+                  }
+                : image,
+            );
+            const derived = deriveTurnStatus({ ...turn, status: "queued", images });
+            return {
+              ...turn,
+              ...derived,
+              images,
+            };
+          }),
+        };
+
+        setSelectedConversationId(conversationId);
+        await persistConversation(nextConversation);
+        await deleteCachedImageSources([replacedImage?.url]);
+        void runConversationQueue(conversationId);
+      } finally {
+        actionLocksRef.current.delete(lockKey);
+      }
     },
     [runConversationQueue],
   );
@@ -2191,66 +2311,76 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
   }, [conversations, runConversationQueue, hydrateConversation]);
 
   const executeBatch = async (batch: PendingBatch) => {
-    const now = new Date().toISOString();
-    let resolvedReferences = batch.referenceImages;
-    let resolvedMasks = batch.maskImages;
-    if (batch.mode === "edit") {
-      try {
-        resolvedReferences = await uploadReferenceImages(batch.referenceImages);
-        resolvedMasks = await uploadReferenceImages(batch.maskImages);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "参考图上传失败";
-        toast.error(`参考图上传失败：${message}`);
-        return;
-      }
+    if (batchExecutingRef.current) {
+      return;
     }
-    const draftTurns: ImageTurn[] = batch.prompts.map((prompt) => {
-      const turnId = createId();
-      return {
-        id: turnId,
-        prompt,
-        model: batch.model,
-        mode: batch.mode,
-        referenceImages: resolvedReferences,
-        maskImages: resolvedMasks,
-        count: batch.count,
-        size: batch.size,
-        ratio: batch.ratio,
-        tier: batch.tier,
-        quality: batch.quality,
-        images: createLoadingImages(turnId, batch.count),
-        createdAt: now,
-        status: "queued",
-      };
-    });
-    const targetConversation =
-      hydratedConversationsRef.current.get(batch.conversationId) ?? batch.targetConversation;
-    const baseConversation: ImageConversation = targetConversation
-      ? {
-          ...targetConversation,
-          model: targetConversation.model || batch.model,
-          updatedAt: now,
-          turns: [...targetConversation.turns, ...draftTurns],
+    batchExecutingRef.current = true;
+    setIsExecutingBatch(true);
+    try {
+      const now = new Date().toISOString();
+      let resolvedReferences = batch.referenceImages;
+      let resolvedMasks = batch.maskImages;
+      if (batch.mode === "edit") {
+        try {
+          resolvedReferences = await uploadReferenceImages(batch.referenceImages);
+          resolvedMasks = await uploadReferenceImages(batch.maskImages);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "参考图上传失败";
+          toast.error(`参考图上传失败：${message}`);
+          return;
         }
-      : {
-          id: batch.conversationId,
-          title: buildConversationTitle(batch.prompts[0] ?? ""),
+      }
+      const draftTurns: ImageTurn[] = batch.prompts.map((prompt) => {
+        const turnId = createId();
+        return {
+          id: turnId,
+          prompt,
           model: batch.model,
+          mode: batch.mode,
+          referenceImages: resolvedReferences,
+          maskImages: resolvedMasks,
+          count: batch.count,
+          size: batch.size,
+          ratio: batch.ratio,
+          tier: batch.tier,
+          quality: batch.quality,
+          images: createLoadingImages(turnId, batch.count),
           createdAt: now,
-          updatedAt: now,
-          turns: draftTurns,
+          status: "queued",
         };
+      });
+      const targetConversation =
+        hydratedConversationsRef.current.get(batch.conversationId) ?? batch.targetConversation;
+      const baseConversation: ImageConversation = targetConversation
+        ? {
+            ...targetConversation,
+            model: targetConversation.model || batch.model,
+            updatedAt: now,
+            turns: [...targetConversation.turns, ...draftTurns],
+          }
+        : {
+            id: batch.conversationId,
+            title: buildConversationTitle(batch.prompts[0] ?? ""),
+            model: batch.model,
+            createdAt: now,
+            updatedAt: now,
+            turns: draftTurns,
+          };
 
-    shouldStickToBottomRef.current = true;
-    const btn = scrollToLatestBtnRef.current;
-    if (btn) btn.style.display = "none";
-    setSelectedConversationId(batch.conversationId);
-    clearComposerInputs();
-    setPendingBatch(null);
+      shouldStickToBottomRef.current = true;
+      const btn = scrollToLatestBtnRef.current;
+      if (btn) btn.style.display = "none";
+      setSelectedConversationId(batch.conversationId);
+      clearComposerInputs();
+      setPendingBatch(null);
 
-    await persistConversation(baseConversation);
-    void runConversationQueue(batch.conversationId);
-    toast.success(`已拆分为 ${batch.prompts.length} 个任务，共 ${batch.prompts.length * batch.count} 张图`);
+      await persistConversation(baseConversation);
+      void runConversationQueue(batch.conversationId);
+      toast.success(`已拆分为 ${batch.prompts.length} 个任务，共 ${batch.prompts.length * batch.count} 张图`);
+    } finally {
+      batchExecutingRef.current = false;
+      setIsExecutingBatch(false);
+    }
   };
 
   const handleSubmit = async () => {
@@ -2517,6 +2647,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
               onBatchRegenerate={handleBatchRegenerate}
               onBatchRegenerateErrors={handleBatchRegenerateErrors}
               onBatchRegenerateFavorites={handleBatchRegenerateFavorites}
+              onCancelTasks={handleCancelTasks}
               formatConversationTime={formatConversationTime}
             />}
           />
@@ -2598,10 +2729,16 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
               </p>
             ) : null}
             <DialogFooter>
-              <Button variant="outline" onClick={() => setPendingBatch(null)}>
+              <Button variant="outline" onClick={() => setPendingBatch(null)} disabled={isExecutingBatch}>
                 取消
               </Button>
-              <Button onClick={() => pendingBatch && void executeBatch(pendingBatch)}>开始生成</Button>
+              <Button
+                onClick={() => pendingBatch && void executeBatch(pendingBatch)}
+                disabled={isExecutingBatch}
+              >
+                {isExecutingBatch ? <LoaderCircle className="size-4 animate-spin" /> : null}
+                开始生成
+              </Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>

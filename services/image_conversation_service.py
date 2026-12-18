@@ -157,6 +157,26 @@ class ImageConversationService:
                         referenced.add(rel)
         return referenced
 
+    def all_prompt_reference_paths(self) -> set[str]:
+        """所有会话提示词里引用的参考图/遮罩图相对路径，按会话删除生成图时跳过保护。"""
+        referenced: set[str] = set()
+        with self._lock:
+            items = list(self._items.values())
+        for item in items:
+            turns = item.get("turns") if isinstance(item.get("turns"), list) else []
+            for turn in turns:
+                if not isinstance(turn, dict):
+                    continue
+                for field in ("referenceImages", "maskImages"):
+                    refs = turn.get(field) if isinstance(turn.get(field), list) else []
+                    for image in refs:
+                        if not isinstance(image, dict):
+                            continue
+                        rel = rel_from_public_url(image.get("url"))
+                        if rel:
+                            referenced.add(rel)
+        return referenced
+
     def count_path_owners(self) -> dict[str, int]:
         """统计每个相对路径被多少个会话引用，用于按路径判定共用文件。"""
         owners: dict[str, set[str]] = {}

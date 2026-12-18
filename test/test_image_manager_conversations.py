@@ -154,7 +154,12 @@ class ImageListConversationTests(unittest.TestCase):
         self.remove_tags_patcher.start()
         self.addCleanup(self.remove_tags_patcher.stop)
 
-    def use(self, refs: list[dict[str, object]], items: list[dict[str, object]]) -> FakeStorage:
+    def use(
+        self,
+        refs: list[dict[str, object]],
+        items: list[dict[str, object]],
+        prompt_refs: set[str] | None = None,
+    ) -> FakeStorage:
         storage = FakeStorage(items)
         conversations = mock.Mock()
         conversations.list_image_refs.return_value = refs
@@ -183,6 +188,7 @@ class ImageListConversationTests(unittest.TestCase):
 
         conversations.get_conversation_paths.side_effect = _paths_of
         conversations.all_referenced_paths.side_effect = _all_referenced
+        conversations.all_prompt_reference_paths.return_value = set(prompt_refs or set())
         conversations.count_path_owners.side_effect = _path_owners
         conversations.mark_images_removed.return_value = 0
         storage_patcher = mock.patch("services.image_service.image_storage_service", storage)
@@ -318,6 +324,53 @@ class ImageListConversationTests(unittest.TestCase):
 
         self.assertEqual(removed, {"removed": 1})
         self.assertEqual(storage.deleted, ["2026/10/13/b.png"])
+
+    def test_delete_by_conversation_preserves_prompt_reference_images(self) -> None:
+        refs = [
+            {"conversation_id": "c1", "title": "会话一", "updated_at": "2026-10-13T01:00:00.000Z", "filenames": ["gen.png", "ref.png"]},
+        ]
+        storage = self.use(
+            refs,
+            [
+                storage_item("2026/10/13/gen.png", "2026-10-13"),
+                storage_item("2026/10/13/ref.png", "2026-10-13"),
+            ],
+            prompt_refs={"2026/10/13/ref.png"},
+        )
+
+        removed = image_service.delete_images(conversation_id="c1")
+
+        # ref.png 被提示词引用，不删磁盘文件；只删纯生成图 gen.png
+        self.assertEqual(removed, {"removed": 1})
+        self.assertEqual(storage.deleted, ["2026/10/13/gen.png"])
+
+    def test_list_images_backend_pagination_and_tags(self) -> None:
+        items = [
+            storage_item("2026/10/13/a.png", "2026-10-13"),
+            storage_item("2026/10/13/b.png", "2026-10-13"),
+            storage_item("2026/10/13/c.png", "2026-10-13"),
+        ]
+        self.use([], items)
+        with mock.patch(
+            "services.image_service.load_tags",
+            return_value={
+                "2026/10/13/a.png": ["收藏"],
+                "2026/10/13/c.png": ["收藏", "人像"],
+            },
+        ):
+            page1 = image_service.list_images("http://app.test", page=1, page_size=2)
+            page2 = image_service.list_images("http://app.test", page=2, page_size=2)
+            tagged = image_service.list_images("http://app.test", tags=["收藏"], page=1, page_size=1)
+
+        self.assertNotIn("groups", page1)
+        self.assertEqual(page1["total"], 3)
+        self.assertEqual(page1["page_count"], 2)
+        self.assertEqual([item["name"] for item in page1["items"]], ["a.png", "b.png"])
+        self.assertEqual([item["name"] for item in page2["items"]], ["c.png"])
+        self.assertEqual(tagged["total"], 2)
+        self.assertEqual(tagged["unfiltered_total"], 3)
+        self.assertEqual(tagged["page_count"], 2)
+        self.assertEqual([item["name"] for item in tagged["items"]], ["a.png"])
 
 
 if __name__ == "__main__":

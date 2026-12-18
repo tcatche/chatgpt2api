@@ -710,14 +710,28 @@ export function getBackupDownloadUrl(key: string) {
   return `/api/backups/download?${params.toString()}`;
 }
 
-export async function fetchManagedImages(filters: { start_date?: string; end_date?: string; conversation_id?: string }) {
+export async function fetchManagedImages(filters: {
+  start_date?: string;
+  end_date?: string;
+  conversation_id?: string;
+  tags?: string[];
+  page?: number;
+  page_size?: number;
+}) {
   const params = new URLSearchParams();
   if (filters.start_date) params.set("start_date", filters.start_date);
   if (filters.end_date) params.set("end_date", filters.end_date);
   if (filters.conversation_id) params.set("conversation_id", filters.conversation_id);
+  if (filters.tags && filters.tags.length > 0) params.set("tags", filters.tags.join(","));
+  if (filters.page != null) params.set("page", String(filters.page));
+  if (filters.page_size != null) params.set("page_size", String(filters.page_size));
   return httpRequest<{
     items: ManagedImage[];
-    groups: Array<{ date: string; items: ManagedImage[] }>;
+    total: number;
+    unfiltered_total: number;
+    page: number;
+    page_size: number;
+    page_count: number;
     conversations: ManagedImageConversation[];
     unlinked_count: number;
     unlinked_total: number;

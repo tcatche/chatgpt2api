@@ -118,7 +118,13 @@ function ImageManagerContent() {
   const [lightboxIndex, setLightboxIndex] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [page, setPage] = useState(1);
+  const [totalCount, setTotalCount] = useState(0);
+  const [unfilteredTotalCount, setUnfilteredTotalCount] = useState(0);
+  const [pageCount, setPageCount] = useState(1);
   const [jumpPageInput, setJumpPageInput] = useState("");
+  const [isExportingUrls, setIsExportingUrls] = useState(false);
+  const [isSelectingAll, setIsSelectingAll] = useState(false);
+  const requestSeqRef = useRef(0);
   const [isLoading, setIsLoading] = useState(true);
   const [deleteStartDate, setDeleteStartDate] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<ManagedImage | null>(null);
@@ -174,31 +180,18 @@ function ImageManagerContent() {
   const [thumbnailRatio, setThumbnailRatio] = useState(DEFAULT_THUMBNAIL_RATIO);
   const [isDownloading, setIsDownloading] = useState(false);
 
-  const filteredItems = useMemo(
-    () => (
-      selectedTags.length > 0
-        ? items.filter((item) => selectedTags.every((t) => (item.tags ?? []).includes(t)))
-        : items
-    ),
-    [items, selectedTags],
-  );
-
+  const pageSize = 12;
+  const safePage = Math.min(page, pageCount);
+  const currentRows = items;
   const lightboxImages = useMemo(
     () =>
-      filteredItems.map((item) => ({
+      items.map((item) => ({
         id: item.name,
         src: item.url,
         sizeLabel: formatSize(item.size),
         dimensions: item.width && item.height ? `${item.width} x ${item.height}` : undefined,
       })),
-    [filteredItems],
-  );
-  const pageSize = 12;
-  const pageCount = Math.max(1, Math.ceil(filteredItems.length / pageSize));
-  const safePage = Math.min(page, pageCount);
-  const currentRows = useMemo(
-    () => filteredItems.slice((safePage - 1) * pageSize, safePage * pageSize),
-    [filteredItems, safePage],
+    [items],
   );
   const selectedSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
   const selectedCount = deleteMode === "byDate" ? 0 : selectedPaths.length;
@@ -209,10 +202,7 @@ function ImageManagerContent() {
     () => currentRows.length > 0 && currentRows.every((item) => selectedSet.has(imageKey(item))),
     [currentRows, selectedSet],
   );
-  const allSelected = useMemo(
-    () => filteredItems.length > 0 && selectedSet.size >= filteredItems.length && filteredItems.every((item) => selectedSet.has(imageKey(item))),
-    [filteredItems, selectedSet],
-  );
+  const allSelected = totalCount > 0 && selectedPaths.length >= totalCount;
 
   const handleJumpPage = useCallback(() => {
     const parsed = Number.parseInt(jumpPageInput.trim(), 10);
@@ -224,27 +214,87 @@ function ImageManagerContent() {
     setJumpPageInput("");
   }, [jumpPageInput, pageCount]);
 
-  const loadImages = async () => {
+  const loadImages = useCallback(async (targetPage?: number) => {
+    const reqId = ++requestSeqRef.current;
+    const requestedPage = targetPage ?? page;
     setIsLoading(true);
     try {
       const [data, tagsData] = await Promise.all([
-        fetchManagedImages({ start_date: startDate, end_date: endDate, conversation_id: selectedConversationId }),
+        fetchManagedImages({
+          start_date: startDate,
+          end_date: endDate,
+          conversation_id: selectedConversationId,
+          tags: selectedTags,
+          page: requestedPage,
+          page_size: pageSize,
+        }),
         fetchImageTags(),
       ]);
-      const validKeys = new Set(data.items.map((item) => imageKey(item)));
+      if (reqId !== requestSeqRef.current) {
+        return;
+      }
       setItems(data.items);
+      setTotalCount(data.total ?? data.items.length);
+      setUnfilteredTotalCount(data.unfiltered_total ?? data.total ?? data.items.length);
+      setPageCount(Math.max(1, data.page_count ?? 1));
+      if (data.page && data.page !== requestedPage) {
+        setPage(data.page);
+      }
       setAllTags(tagsData.tags);
       setConversations(data.conversations ?? []);
       setUnlinkedCount(data.unlinked_count ?? 0);
       setUnlinkedTotal(data.unlinked_total ?? 0);
-      setSelectedPaths((current) => current.filter((path) => validKeys.has(path)));
-      setPage(1);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "加载图片失败");
+      if (reqId === requestSeqRef.current) {
+        toast.error(error instanceof Error ? error.message : "加载图片失败");
+      }
     } finally {
-      setIsLoading(false);
+      if (reqId === requestSeqRef.current) {
+        setIsLoading(false);
+      }
     }
-  };
+  }, [startDate, endDate, selectedConversationId, selectedTags, page]);
+
+  const handleToggleSelectAllMatching = useCallback(async (checked: boolean) => {
+    if (!checked) {
+      setSelectedPaths([]);
+      return;
+    }
+    if (totalCount === 0 || isSelectingAll) return;
+    setIsSelectingAll(true);
+    try {
+      const data = await fetchManagedImages({
+        start_date: startDate,
+        end_date: endDate,
+        conversation_id: selectedConversationId,
+        tags: selectedTags,
+      });
+      setSelectedPaths(data.items.map(imageKey));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "获取全部结果失败");
+    } finally {
+      setIsSelectingAll(false);
+    }
+  }, [totalCount, isSelectingAll, startDate, endDate, selectedConversationId, selectedTags]);
+
+  const handleExportFilteredUrls = useCallback(async () => {
+    if (totalCount === 0 || isExportingUrls) return;
+    setIsExportingUrls(true);
+    try {
+      const data = await fetchManagedImages({
+        start_date: startDate,
+        end_date: endDate,
+        conversation_id: selectedConversationId,
+        tags: selectedTags,
+      });
+      const urls = data.items.flatMap((item) => (item.url ? [item.url] : []));
+      downloadUrlList(urls, "图片管理-筛选结果");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "导出失败");
+    } finally {
+      setIsExportingUrls(false);
+    }
+  }, [totalCount, isExportingUrls, startDate, endDate, selectedConversationId, selectedTags]);
 
   const closeDialog = useCallback(() => {
     setDialogVisible(false);
@@ -270,6 +320,13 @@ function ImageManagerContent() {
     try {
       await deleteManagedImages({ paths: [target.rel] });
       toast.success("图片已删除");
+      setTotalCount((prev) => Math.max(0, prev - 1));
+      setUnfilteredTotalCount((prev) => Math.max(0, prev - 1));
+      if (items.length <= 1 && page > 1) {
+        setPage((prev) => Math.max(1, prev - 1));
+      } else {
+        void loadImages(page);
+      }
       void loadStorage();
     } catch (error) {
       if (removedItem) {
@@ -427,8 +484,13 @@ function ImageManagerContent() {
   };
 
   useEffect(() => {
-    void loadImages();
-  }, [startDate, endDate, selectedConversationId]);
+    setSelectedPaths([]);
+    setPage(1);
+  }, [startDate, endDate, selectedConversationId, selectedTags]);
+
+  useEffect(() => {
+    void loadImages(page);
+  }, [loadImages, page]);
 
   return (
     <section className="space-y-5">
@@ -593,14 +655,12 @@ function ImageManagerContent() {
                 <PopoverContent align="start" className="w-56 p-1">
                   <button
                     type="button"
-                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-stone-700 transition hover:bg-stone-100"
-                    onClick={() => {
-                      const urls = filteredItems.flatMap((item) => (item.url ? [item.url] : []));
-                      downloadUrlList(urls, "图片管理-筛选结果");
-                    }}
+                    disabled={totalCount === 0 || isExportingUrls}
+                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-stone-700 transition hover:bg-stone-100 disabled:opacity-50"
+                    onClick={() => void handleExportFilteredUrls()}
                   >
                     <Download className="size-3.5 text-stone-400" />
-                    导出当前筛选 URL（{filteredItems.length}）
+                    {isExportingUrls ? "正在导出..." : `导出当前筛选 URL（${totalCount}）`}
                   </button>
                 </PopoverContent>
               </Popover>
@@ -703,15 +763,15 @@ function ImageManagerContent() {
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 px-5 py-4">
             <div className="flex flex-wrap items-center gap-3 text-sm text-stone-600">
               <ImageIcon className="size-4" />
-              共 {filteredItems.length} 张
-              {selectedTags.length > 0 ? <span className="text-stone-400">（筛选自 {items.length} 张）</span> : null}
+              共 {totalCount} 张
+              {selectedTags.length > 0 ? <span className="text-stone-400">（筛选自 {unfilteredTotalCount} 张）</span> : null}
               <label className="flex items-center gap-2">
                 <Checkbox className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={currentPageSelected} onCheckedChange={(checked) => togglePaths(currentRows.map(imageKey), Boolean(checked))} />
                 本页全选
               </label>
               <label className="flex items-center gap-2">
-                <Checkbox className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={allSelected} onCheckedChange={(checked) => togglePaths(filteredItems.map(imageKey), Boolean(checked))} />
-                全选结果
+                <Checkbox className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={allSelected} disabled={isSelectingAll || totalCount === 0} onCheckedChange={(checked) => void handleToggleSelectAllMatching(Boolean(checked))} />
+                {isSelectingAll ? "全选中..." : "全选结果"}
               </label>
               {selectedPaths.length > 0 ? <span>已选 {selectedPaths.length} 张</span> : null}
             </div>
@@ -734,8 +794,7 @@ function ImageManagerContent() {
             </div>
           </div>
           <div className="grid gap-0 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {currentRows.map((item) => {
-              const imageIndex = filteredItems.findIndex((row) => row.url === item.url);
+            {currentRows.map((item, imageIndex) => {
               return (
               <div key={item.rel} className="group border-r border-b border-stone-100 p-4 transition hover:bg-stone-50 dark:hover:bg-white/5">
                 <div className="relative">
@@ -749,14 +808,11 @@ function ImageManagerContent() {
                     }}
                   >
                     <img
-                      src={item.thumbnail_url || item.url}
+                      src={item.url}
                       alt={item.name}
+                      loading="lazy"
+                      decoding="async"
                       className="h-full w-full object-contain transition group-hover:scale-[1.02]"
-                      onError={(event) => {
-                        if (event.currentTarget.src !== item.url) {
-                          event.currentTarget.src = item.url;
-                        }
-                      }}
                     />
                     <span className="absolute right-2 bottom-2 rounded-full bg-black/50 p-2 text-white opacity-100 transition sm:opacity-0 sm:group-hover:opacity-100">
                       <Maximize2 className="size-4" />
@@ -919,7 +975,7 @@ function ImageManagerContent() {
             )})}
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2 border-t border-stone-100 px-4 py-3 text-sm text-stone-500">
-            <span>第 {safePage} / {pageCount} 页，共 {filteredItems.length} 张</span>
+            <span>第 {safePage} / {pageCount} 页，共 {totalCount} 张</span>
             <div className="flex items-center gap-1.5">
               <Button
                 variant="outline"
@@ -998,7 +1054,7 @@ function ImageManagerContent() {
               </div>
             ) : null}
           </div>
-          {!isLoading && filteredItems.length === 0 ? <div className="px-6 py-14 text-center text-sm text-stone-500">没有找到图片</div> : null}
+          {!isLoading && totalCount === 0 ? <div className="px-6 py-14 text-center text-sm text-stone-500">没有找到图片</div> : null}
         </CardContent>
       </Card>
 
@@ -1013,10 +1069,11 @@ function ImageManagerContent() {
           {deleteTarget ? (
             <div className="flex items-center gap-3 overflow-hidden rounded-xl border border-stone-200 bg-stone-50 p-3">
               <img
-                src={deleteTarget.thumbnail_url || deleteTarget.url}
+                src={deleteTarget.url}
                 alt=""
+                loading="lazy"
+                decoding="async"
                 className="size-16 shrink-0 rounded-lg object-cover"
-                onError={(e) => { if (e.currentTarget.src !== deleteTarget.url) e.currentTarget.src = deleteTarget.url; }}
               />
               <div className="min-w-0 overflow-hidden text-xs text-stone-500">
                 <div className="truncate font-medium text-stone-700">{deleteTarget.name}</div>
@@ -1044,15 +1101,15 @@ function ImageManagerContent() {
         onOpenChange={setLightboxOpen}
         onIndexChange={setLightboxIndex}
         isFavorite={(index) => {
-          const item = filteredItems[index];
+          const item = currentRows[index];
           return item ? isFavorite(item) : false;
         }}
         onToggleFavorite={(index) => {
-          const item = filteredItems[index];
+          const item = currentRows[index];
           if (item) handleToggleFavorite(item);
         }}
         onRequestDelete={(index) => {
-          const item = filteredItems[index];
+          const item = currentRows[index];
           if (item) openDeleteDialog(item);
         }}
       />

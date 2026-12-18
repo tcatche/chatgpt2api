@@ -114,13 +114,26 @@ def create_router(app_version: str) -> APIRouter:
         return await run_in_threadpool(refresh_image_model_catalog)
 
     @router.get("/api/images")
-    async def get_images(request: Request, start_date: str = "", end_date: str = "", conversation_id: str = "", authorization: str | None = Header(default=None)):
+    async def get_images(
+        request: Request,
+        start_date: str = "",
+        end_date: str = "",
+        conversation_id: str = "",
+        tags: str = "",
+        page: int | None = None,
+        page_size: int = 12,
+        authorization: str | None = Header(default=None),
+    ):
         require_admin(authorization)
+        tag_list = [item.strip() for item in tags.split(",") if item.strip()] if tags else None
         return list_images(
             resolve_image_base_url(request),
             start_date=start_date.strip(),
             end_date=end_date.strip(),
             conversation_id=conversation_id.strip(),
+            tags=tag_list,
+            page=page,
+            page_size=page_size,
         )
 
     @router.get("/images/{image_path:path}", include_in_schema=False)

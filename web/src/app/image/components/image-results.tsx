@@ -135,8 +135,8 @@ async function downloadStoredImage(image: StoredImage, index: number) {
   URL.revokeObjectURL(url);
 }
 
-const INITIAL_VISIBLE_TURNS = 20;
-const LOAD_MORE_TURNS_STEP = 20;
+const INITIAL_VISIBLE_TURNS = 50;
+const LOAD_MORE_TURNS_STEP = 50;
 
 function resolveAspectRatio(ratio?: string, size?: string): string {
   const sizeMatch = typeof size === "string" ? size.trim().match(/^(\d+)\s*[xX×]\s*(\d+)$/) : null;

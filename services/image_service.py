@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import math
 import mimetypes
 import shutil
 import threading
@@ -267,7 +268,15 @@ def _conversation_summaries(
     return sorted(summary.values(), key=lambda item: str(item.get("updated_at") or ""), reverse=True)
 
 
-def list_images(base_url: str, start_date: str = "", end_date: str = "", conversation_id: str = "") -> dict[str, object]:
+def list_images(
+    base_url: str,
+    start_date: str = "",
+    end_date: str = "",
+    conversation_id: str = "",
+    tags: list[str] | None = None,
+    page: int | None = None,
+    page_size: int = 12,
+) -> dict[str, object]:
     all_tags = load_tags()
     refs = image_conversation_service.list_image_refs()
     by_path, by_name = _conversation_image_indexes(refs)
@@ -290,18 +299,47 @@ def list_images(base_url: str, start_date: str = "", end_date: str = "", convers
         if (not start_date or str(item.get("date") or "") >= start_date)
         and (not end_date or str(item.get("date") or "") <= end_date)
     ]
-    items = [item for item in date_items if _matches_conversation(item, conversation_id)]
+    conversation_items = [item for item in date_items if _matches_conversation(item, conversation_id)]
+    wanted_tags = [tag.strip() for tag in (tags or []) if tag and tag.strip()]
+    if wanted_tags:
+        matched_items = [
+            item
+            for item in conversation_items
+            if all(tag in (item.get("tags") or []) for tag in wanted_tags)
+        ]
+    else:
+        matched_items = conversation_items
     unlinked_count = sum(1 for item in date_items if not item.get("conversation_id"))
     unlinked_total = sum(1 for item in all_items if not item.get("conversation_id"))
-    groups: dict[str, list[dict[str, object]]] = {}
-    for item in items:
-        groups.setdefault(str(item["date"]), []).append(item)
+    total = len(matched_items)
+    unfiltered_total = len(conversation_items)
+    if page is not None:
+        safe_page_size = max(1, min(int(page_size or 12), 200))
+        page_count = max(1, math.ceil(total / safe_page_size))
+        safe_page = max(1, min(int(page), page_count))
+        start = (safe_page - 1) * safe_page_size
+        page_items = matched_items[start : start + safe_page_size]
+        return {
+            "items": page_items,
+            "total": total,
+            "unfiltered_total": unfiltered_total,
+            "page": safe_page,
+            "page_size": safe_page_size,
+            "page_count": page_count,
+            "conversations": _conversation_summaries(refs, all_items, date_items),
+            "unlinked_count": unlinked_count,
+            "unlinked_total": unlinked_total,
+        }
     return {
-        "items": items,
+        "items": matched_items,
+        "total": total,
+        "unfiltered_total": unfiltered_total,
+        "page": 1,
+        "page_size": total or max(1, int(page_size or 12)),
+        "page_count": 1,
         "conversations": _conversation_summaries(refs, all_items, date_items),
         "unlinked_count": unlinked_count,
         "unlinked_total": unlinked_total,
-        "groups": [{"date": key, "items": value} for key, value in groups.items()],
     }
 
 
@@ -317,17 +355,25 @@ def delete_images(paths: list[str] | None = None, start_date: str = "", end_date
             if rel
         }
         if conversation_id == UNLINKED_CONVERSATION_ID:
-            # 未关联：磁盘上存在、但任何会话都没有按路径引用的图片
-            referenced = image_conversation_service.all_referenced_paths()
+            # 未关联：磁盘上存在、但任何会话的结果图与提示词参考图都没有按路径引用的图片
+            referenced = (
+                image_conversation_service.all_referenced_paths()
+                | image_conversation_service.all_prompt_reference_paths()
+            )
             targets = [
                 str(item["path"])
                 for item in image_storage_service.list_items("")
                 if _normalize_rel(str(item["path"])) not in referenced
             ]
         else:
-            # 相对路径被别的会话也引用时，只标记当前会话，不删磁盘文件
+            # 相对路径被别的会话引用，或被任意会话提示词作为参考图/遮罩引用时，只标记当前会话，不删磁盘文件
             path_owners = image_conversation_service.count_path_owners()
-            shared_rels = {rel for rel in wanted_paths if path_owners.get(rel, 0) > 1}
+            prompt_refs = image_conversation_service.all_prompt_reference_paths()
+            shared_rels = {
+                rel
+                for rel in wanted_paths
+                if path_owners.get(rel, 0) > 1 or rel in prompt_refs
+            }
             wanted_paths -= shared_rels
             targets = [
                 str(item["path"])

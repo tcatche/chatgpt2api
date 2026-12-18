@@ -78,6 +78,52 @@ class ChatCompletionCacheTests(unittest.TestCase):
         self.assertNotEqual(default_key, reasoning_key)
         self.assertNotEqual(thinking_key, reasoning_key)
 
+    def test_cache_key_isolates_chat_completions_and_responses_protocols(self) -> None:
+        messages = [{"role": "user", "content": "same prompt across protocols"}]
+        chat_body = {"model": "auto", "messages": messages, "stream": True}
+        responses_body = {"model": "auto", "input": "same prompt across protocols", "stream": True}
+
+        self.assertNotEqual(
+            cache_key(chat_body, messages, stream=True, protocol="chat.completions"),
+            cache_key(responses_body, messages, stream=True, protocol="responses"),
+        )
+
+        chat_calls = 0
+        responses_calls = 0
+
+        def fake_stream_chat(_backend, _messages, model, _effort):
+            nonlocal chat_calls
+            chat_calls += 1
+            yield {"id": "chatcmpl-1", "object": "chat.completion.chunk", "model": model, "choices": []}
+
+        def fake_stream_response(_backend, _body, _messages):
+            nonlocal responses_calls
+            responses_calls += 1
+            yield {"type": "response.completed", "response": {"id": "resp-1", "output": []}}
+
+        with (
+            mock.patch("services.protocol.openai_v1_chat_complete.text_backend", return_value=object()),
+            mock.patch("services.protocol.openai_v1_chat_complete.stream_text_chat_completion", side_effect=fake_stream_chat),
+            mock.patch("services.protocol.openai_v1_response.text_backend", return_value=object()),
+            mock.patch("services.protocol.openai_v1_response.stream_text_response", side_effect=fake_stream_response),
+        ):
+            chat_events = list(openai_v1_chat_complete.handle(chat_body))
+            resp_events = list(openai_v1_response.handle(responses_body))
+
+        self.assertEqual(chat_calls, 1)
+        self.assertEqual(responses_calls, 1)
+        self.assertEqual(chat_events[0]["object"], "chat.completion.chunk")
+        self.assertEqual(resp_events[0]["type"], "response.completed")
+
+    def test_prepare_rejected_error_helper(self) -> None:
+        from services.protocol.conversation import is_prepare_rejected_error
+        from utils.helper import UpstreamHTTPError
+
+        self.assertTrue(is_prepare_rejected_error(UpstreamHTTPError("/backend-api/f/conversation/prepare", 400, "bad")))
+        self.assertTrue(is_prepare_rejected_error(UpstreamHTTPError("/backend-api/f/conversation/prepare", 422, "unprocessable")))
+        self.assertFalse(is_prepare_rejected_error(UpstreamHTTPError("/backend-api/f/conversation/prepare", 502, "gateway")))
+        self.assertFalse(is_prepare_rejected_error(UpstreamHTTPError("/backend-api/f/conversation", 400, "other")))
+
     def test_chat_completion_reasoning_effort_reaches_conversation_request(self) -> None:
         captured_efforts: list[str] = []
 

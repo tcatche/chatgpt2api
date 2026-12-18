@@ -58,16 +58,29 @@ def _json_safe(value: Any) -> Any:
     return value
 
 
-def canonical_body(body: dict[str, Any], messages: list[dict[str, Any]], *, stream: bool) -> dict[str, Any]:
+def canonical_body(
+    body: dict[str, Any],
+    messages: list[dict[str, Any]],
+    *,
+    stream: bool,
+    protocol: str = "chat.completions",
+) -> dict[str, Any]:
     payload = {key: body.get(key) for key in CACHEABLE_TEXT_KEYS if key in body}
+    payload["protocol"] = protocol
     payload["messages"] = messages
     payload["stream"] = bool(stream)
     return payload
 
 
-def cache_key(body: dict[str, Any], messages: list[dict[str, Any]], *, stream: bool) -> str:
+def cache_key(
+    body: dict[str, Any],
+    messages: list[dict[str, Any]],
+    *,
+    stream: bool,
+    protocol: str = "chat.completions",
+) -> str:
     encoded = json.dumps(
-        _json_safe(canonical_body(body, messages, stream=stream)),
+        _json_safe(canonical_body(body, messages, stream=stream, protocol=protocol)),
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),

@@ -124,6 +124,13 @@ def image_stream_error_message(message: str) -> str:
     return text or "image generation failed"
 
 
+def is_prepare_rejected_error(error: BaseException) -> bool:
+    """识别上游 conversation/prepare 阶段返回的 400/422 请求拒绝错误。"""
+    if not isinstance(error, UpstreamHTTPError) or error.status_code not in {400, 422}:
+        return False
+    return "/conversation/prepare" in str(getattr(error, "context", "") or "")
+
+
 def is_image_concurrency_error(error: BaseException) -> bool:
     """识别文件服务返回的账号级并发限流错误。"""
     if not isinstance(error, UpstreamHTTPError) or error.status_code not in {429, 503}:
@@ -1563,6 +1570,15 @@ def _generate_single_image(
                 "error": last_error,
                 "index": index,
             })
+            if is_prepare_rejected_error(exc):
+                raise ImageGenerationError(
+                    f"上游拒绝了本次生图准备请求（HTTP {exc.status_code}），请检查提示词或参考图数量与格式。",
+                    status_code=422,
+                    error_type="invalid_request_error",
+                    code="upstream_prepare_rejected",
+                    account_email=account_email,
+                    conversation_id="",
+                ) from exc
             if not emitted_for_token and is_image_concurrency_error(exc):
                 concurrency_retry_count += 1
                 if concurrency_retry_count <= MAX_CONCURRENCY_RETRIES and request_deadline > time.monotonic():

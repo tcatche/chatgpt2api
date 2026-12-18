@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Download, LoaderCircle, RotateCcw, Square } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -163,7 +163,7 @@ export type ConversationToolbarProps = {
   className?: string;
 };
 
-export function ConversationToolbar({
+export const ConversationToolbar = memo(function ConversationToolbar({
   conversation,
   favoriteUrls = {},
   onBatchRegenerate,
@@ -188,43 +188,75 @@ export function ConversationToolbar({
     );
   }, [batchOpen, conversation]);
 
+  const {
+    regenerableTurns,
+    regenerableIds,
+    errorTurnIds,
+    errorImageCount,
+    activeImageCount,
+    favoriteImageCount,
+  } = useMemo(() => {
+    if (!conversation) {
+      return {
+        regenerableTurns: [] as ImageTurn[],
+        regenerableIds: [] as string[],
+        errorTurnIds: [] as string[],
+        errorImageCount: 0,
+        activeImageCount: 0,
+        favoriteImageCount: 0,
+      };
+    }
+    const nextRegenerableTurns: ImageTurn[] = [];
+    const nextRegenerableIds: string[] = [];
+    const nextErrorTurnIds: string[] = [];
+    let nextErrorImageCount = 0;
+    let nextActiveImageCount = 0;
+    let nextFavoriteImageCount = 0;
+
+    for (const turn of conversation.turns) {
+      const hasPrompt = Boolean(turn.prompt.trim());
+      const isRegenerable = hasPrompt && turn.status !== "queued" && turn.status !== "generating";
+      let turnHasError = turn.status === "error";
+
+      for (const image of turn.images) {
+        if (image.status === "loading") {
+          nextActiveImageCount += 1;
+        } else if (image.status === "error") {
+          turnHasError = true;
+          if (hasPrompt && !image.removed) {
+            nextErrorImageCount += 1;
+          }
+        } else if (image.status === "success" && hasPrompt && favoriteUrls[image.url ?? ""]) {
+          nextFavoriteImageCount += 1;
+        }
+      }
+
+      if (isRegenerable) {
+        nextRegenerableTurns.push(turn);
+        nextRegenerableIds.push(turn.id);
+        if (turnHasError) {
+          nextErrorTurnIds.push(turn.id);
+        }
+      }
+    }
+
+    return {
+      regenerableTurns: nextRegenerableTurns,
+      regenerableIds: nextRegenerableIds,
+      errorTurnIds: nextErrorTurnIds,
+      errorImageCount: nextErrorImageCount,
+      activeImageCount: nextActiveImageCount,
+      favoriteImageCount: nextFavoriteImageCount,
+    };
+  }, [conversation, favoriteUrls]);
+
   if (!conversation) {
     return null;
   }
 
-  const regenerableTurns = conversation.turns.filter(
-    (turn) => Boolean(turn.prompt.trim()) && turn.status !== "queued" && turn.status !== "generating",
-  );
-  const regenerableIds = regenerableTurns.map((turn) => turn.id);
-  const errorTurnIds = regenerableTurns
-    .filter((turn) => turn.status === "error" || turn.images.some((image) => image.status === "error"))
-    .map((turn) => turn.id);
   const selectedTurns = regenerableTurns.filter((turn) => batchSelection.includes(turn.id));
   const selectedImageCount = selectedTurns.reduce(
     (sum, turn) => sum + Math.max(1, turn.count || turn.images.length || 1),
-    0,
-  );
-  // 只统计「有提示词的轮次里失败的单张图」，用于批量重跑错误图；已删除的图不算
-  const errorImageCount = conversation.turns.reduce(
-    (sum, turn) =>
-      sum +
-      (turn.prompt.trim()
-        ? turn.images.filter((image) => image.status === "error" && !image.removed).length
-        : 0),
-    0,
-  );
-  // 排队中/生成中的图片数量，用于显示「取消任务」按钮
-  const activeImageCount = conversation.turns.reduce(
-    (sum, turn) => sum + turn.images.filter((image) => image.status === "loading").length,
-    0,
-  );
-  // 已收藏且生成成功的单张图，用于批量重生成收藏图
-  const favoriteImageCount = conversation.turns.reduce(
-    (sum, turn) =>
-      sum +
-      (turn.prompt.trim()
-        ? turn.images.filter((image) => image.status === "success" && favoriteUrls[image.url ?? ""]).length
-        : 0),
     0,
   );
 
@@ -497,4 +529,4 @@ export function ConversationToolbar({
       </Dialog>
     </div>
   );
-}
+});

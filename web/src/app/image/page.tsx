@@ -113,6 +113,7 @@ const TASK_POLL_INTERVAL_MS = 2000;
 const TASK_POLL_SLOW_RETRY_AFTER = 10;
 const TASK_POLL_SLOW_RETRY_DELAY_MS = 10000;
 const TASK_POLL_GIVE_UP_AFTER = 60;
+const MAX_HYDRATED_CONVERSATIONS = 12;
 
 function getResultsDistanceFromBottom(element: HTMLElement) {
   return element.scrollHeight - element.scrollTop - element.clientHeight;
@@ -1032,22 +1033,54 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     }
   }, [conversations, selectedConversationId]);
 
+  const putHydratedConversation = useCallback((conversation: ImageConversation) => {
+    const cache = hydratedConversationsRef.current;
+    cache.delete(conversation.id);
+    cache.set(conversation.id, conversation);
+    if (cache.size <= MAX_HYDRATED_CONVERSATIONS) {
+      return;
+    }
+    for (const key of cache.keys()) {
+      if (cache.size <= MAX_HYDRATED_CONVERSATIONS) {
+        break;
+      }
+      if (key === selectedConversationIdRef.current || activeConversationQueueIds.has(key)) {
+        continue;
+      }
+      cache.delete(key);
+    }
+  }, []);
+
   const applyHydratedConversation = useCallback((conversation: ImageConversation) => {
-    hydratedConversationsRef.current.set(conversation.id, conversation);
+    putHydratedConversation(conversation);
     if (selectedConversationIdRef.current === conversation.id) {
       setActiveConversation(conversation);
     }
+    const nextSummary = summaryFromConversation(conversation);
+    const prevSummary = conversationsRef.current.find((item) => item.id === conversation.id);
+    if (
+      prevSummary &&
+      prevSummary.title === nextSummary.title &&
+      prevSummary.model === nextSummary.model &&
+      prevSummary.updatedAt === nextSummary.updatedAt &&
+      prevSummary.turnCount === nextSummary.turnCount &&
+      prevSummary.stats.queued === nextSummary.stats.queued &&
+      prevSummary.stats.running === nextSummary.stats.running
+    ) {
+      return;
+    }
     const nextConversations = sortImageConversations([
-      summaryFromConversation(conversation),
+      nextSummary,
       ...conversationsRef.current.filter((item) => item.id !== conversation.id),
     ]);
     conversationsRef.current = nextConversations;
     setConversations(nextConversations);
-  }, []);
+  }, [putHydratedConversation]);
 
   const hydrateConversation = useCallback(async (id: string): Promise<ImageConversation | null> => {
     const cached = hydratedConversationsRef.current.get(id);
     if (cached) {
+      putHydratedConversation(cached);
       return cached;
     }
     const inFlight = hydratingConversationsRef.current.get(id);
@@ -1061,7 +1094,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
       }
       // 恢复中断的轮次 / 同步任务状态（仅针对该会话）
       const [recovered] = await recoverConversationHistory([loaded]);
-      hydratedConversationsRef.current.set(recovered.id, recovered);
+      putHydratedConversation(recovered);
       if (selectedConversationIdRef.current === recovered.id) {
         setActiveConversation(recovered);
       }
@@ -1079,7 +1112,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     } finally {
       hydratingConversationsRef.current.delete(id);
     }
-  }, []);
+  }, [putHydratedConversation]);
 
   const persistConversation = async (conversation: ImageConversation) => {
     applyHydratedConversation(conversation);
@@ -1387,9 +1420,9 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     setDeleteConfirm({ type: "one", id });
   };
 
-  const openDeleteTurnConfirm = (conversationId: string, turnId: string) => {
+  const openDeleteTurnConfirm = useCallback((conversationId: string, turnId: string) => {
     setDeleteConfirm({ type: "turn", conversationId, turnId });
-  };
+  }, []);
 
   const handleConfirmDelete = async (mode: "default" | "withImages" = "default") => {
     const target = deleteConfirm;
@@ -1637,40 +1670,71 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         if (taskMap.size === 0) {
           return;
         }
-        await updateConversation(conversationId, (current) => {
-          const conversation = current ?? snapshot;
-          let conversationChanged = false;
-          const turns = conversation.turns.map((turn) => {
-            let turnChanged = false;
-            const images = turn.images.map((image) => {
-              const taskId = image.taskId || image.id;
-              const task = taskMap.get(taskId);
-              if (!task) {
-                return image;
-              }
-              turnChanged = true;
-              return taskDataToStoredImage({ ...image, taskId }, task);
-            });
-            if (!turnChanged) {
-              return turn;
+        const current = hydratedConversationsRef.current.get(conversationId) ?? (await hydrateConversation(conversationId));
+        if (!current) {
+          return;
+        }
+        let conversationChanged = false;
+        let needsPersist = false;
+        const turns = current.turns.map((turn) => {
+          let turnChanged = false;
+          const images = turn.images.map((image) => {
+            const taskId = image.taskId || image.id;
+            const task = taskMap.get(taskId);
+            if (!task) {
+              return image;
             }
-            conversationChanged = true;
-            const derived = deriveTurnStatus({ ...turn, images });
-            return {
-              ...turn,
-              ...derived,
-              images,
-            };
+            const nextImage = taskDataToStoredImage({ ...image, taskId }, task);
+            const isDurableChange =
+              nextImage.status !== image.status ||
+              nextImage.url !== image.url ||
+              nextImage.b64_json !== image.b64_json ||
+              nextImage.error !== image.error;
+            const isUiChange =
+              isDurableChange ||
+              nextImage.taskStatus !== image.taskStatus ||
+              nextImage.progress !== image.progress ||
+              nextImage.elapsedSecs !== image.elapsedSecs;
+            if (!isUiChange) {
+              return image;
+            }
+            if (isDurableChange) {
+              needsPersist = true;
+            }
+            turnChanged = true;
+            return nextImage;
           });
-          if (!conversationChanged) {
-            return conversation;
+          if (!turnChanged) {
+            return turn;
+          }
+          conversationChanged = true;
+          const derived = deriveTurnStatus({ ...turn, images });
+          if (derived.status !== turn.status || derived.error !== turn.error) {
+            needsPersist = true;
           }
           return {
-            ...conversation,
-            updatedAt: new Date().toISOString(),
-            turns,
+            ...turn,
+            ...derived,
+            images,
           };
         });
+        if (!conversationChanged) {
+          return;
+        }
+        const nextConversation: ImageConversation = {
+          ...current,
+          updatedAt: needsPersist ? new Date().toISOString() : current.updatedAt,
+          turns,
+        };
+        applyHydratedConversation(nextConversation);
+        if (needsPersist) {
+          try {
+            await saveImageConversation(nextConversation);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : "未知错误";
+            toast.error(`保存生图历史失败：${message}`);
+          }
+        }
       };
 
       const markImagesFailed = async (taskIds: string[], message: string) => {
@@ -1865,7 +1929,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         }
       }
     },
-    [updateConversation],
+    [applyHydratedConversation, hydrateConversation, updateConversation],
   );
 
   const handleRegenerateTurn = useCallback(

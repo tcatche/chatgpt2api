@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, ImageIcon, LoaderCircle, Maximize2, MessagesSquare, Plus, RefreshCw, Search, Star, Tag, Trash2, X } from "lucide-react";
+import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Copy, Download, ImageIcon, LoaderCircle, Maximize2, MessagesSquare, Plus, RefreshCw, Search, Star, Tag, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { ConversationFilter, UNLINKED_CONVERSATION_ID, conversationDisplayLabel } from "@/app/image-manager/components/conversation-filter";
@@ -118,6 +118,7 @@ function ImageManagerContent() {
   const [lightboxIndex, setLightboxIndex] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [page, setPage] = useState(1);
+  const [jumpPageInput, setJumpPageInput] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [deleteStartDate, setDeleteStartDate] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<ManagedImage | null>(null);
@@ -173,27 +174,55 @@ function ImageManagerContent() {
   const [thumbnailRatio, setThumbnailRatio] = useState(DEFAULT_THUMBNAIL_RATIO);
   const [isDownloading, setIsDownloading] = useState(false);
 
-  const filteredItems = selectedTags.length > 0
-    ? items.filter((item) => selectedTags.every((t) => (item.tags ?? []).includes(t)))
-    : items;
+  const filteredItems = useMemo(
+    () => (
+      selectedTags.length > 0
+        ? items.filter((item) => selectedTags.every((t) => (item.tags ?? []).includes(t)))
+        : items
+    ),
+    [items, selectedTags],
+  );
 
-  const lightboxImages = filteredItems.map((item) => ({
-    id: item.name,
-    src: item.url,
-    sizeLabel: formatSize(item.size),
-    dimensions: item.width && item.height ? `${item.width} x ${item.height}` : undefined,
-  }));
+  const lightboxImages = useMemo(
+    () =>
+      filteredItems.map((item) => ({
+        id: item.name,
+        src: item.url,
+        sizeLabel: formatSize(item.size),
+        dimensions: item.width && item.height ? `${item.width} x ${item.height}` : undefined,
+      })),
+    [filteredItems],
+  );
   const pageSize = 12;
   const pageCount = Math.max(1, Math.ceil(filteredItems.length / pageSize));
   const safePage = Math.min(page, pageCount);
-  const currentRows = filteredItems.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const currentRows = useMemo(
+    () => filteredItems.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [filteredItems, safePage],
+  );
   const selectedSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
   const selectedCount = deleteMode === "byDate" ? 0 : selectedPaths.length;
   const deleteTargetConversationTotal = deleteConversationId === UNLINKED_CONVERSATION_ID
     ? unlinkedTotal
     : conversations.find((item) => item.id === deleteConversationId)?.image_total ?? 0;
-  const currentPageSelected = currentRows.length > 0 && currentRows.every((item) => selectedSet.has(imageKey(item)));
-  const allSelected = filteredItems.length > 0 && filteredItems.every((item) => selectedSet.has(imageKey(item)));
+  const currentPageSelected = useMemo(
+    () => currentRows.length > 0 && currentRows.every((item) => selectedSet.has(imageKey(item))),
+    [currentRows, selectedSet],
+  );
+  const allSelected = useMemo(
+    () => filteredItems.length > 0 && selectedSet.size >= filteredItems.length && filteredItems.every((item) => selectedSet.has(imageKey(item))),
+    [filteredItems, selectedSet],
+  );
+
+  const handleJumpPage = useCallback(() => {
+    const parsed = Number.parseInt(jumpPageInput.trim(), 10);
+    if (!Number.isFinite(parsed)) {
+      return;
+    }
+    const target = Math.min(pageCount, Math.max(1, parsed));
+    setPage(target);
+    setJumpPageInput("");
+  }, [jumpPageInput, pageCount]);
 
   const loadImages = async () => {
     setIsLoading(true);
@@ -202,12 +231,13 @@ function ImageManagerContent() {
         fetchManagedImages({ start_date: startDate, end_date: endDate, conversation_id: selectedConversationId }),
         fetchImageTags(),
       ]);
+      const validKeys = new Set(data.items.map((item) => imageKey(item)));
       setItems(data.items);
       setAllTags(tagsData.tags);
       setConversations(data.conversations ?? []);
       setUnlinkedCount(data.unlinked_count ?? 0);
       setUnlinkedTotal(data.unlinked_total ?? 0);
-      setSelectedPaths((current) => current.filter((path) => data.items.some((item) => imageKey(item) === path)));
+      setSelectedPaths((current) => current.filter((path) => validKeys.has(path)));
       setPage(1);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "加载图片失败");
@@ -888,14 +918,85 @@ function ImageManagerContent() {
               </div>
             )})}
           </div>
-          <div className="flex items-center justify-end gap-2 border-t border-stone-100 px-4 py-3 text-sm text-stone-500">
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-stone-100 px-4 py-3 text-sm text-stone-500">
             <span>第 {safePage} / {pageCount} 页，共 {filteredItems.length} 张</span>
-            <Button variant="outline" size="icon" className="size-9 rounded-lg border-stone-200 bg-white" disabled={safePage <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>
-              <ChevronLeft className="size-4" />
-            </Button>
-            <Button variant="outline" size="icon" className="size-9 rounded-lg border-stone-200 bg-white" disabled={safePage >= pageCount} onClick={() => setPage((value) => Math.min(pageCount, value + 1))}>
-              <ChevronRight className="size-4" />
-            </Button>
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="outline"
+                size="icon"
+                className="size-9 rounded-lg border-stone-200 bg-white"
+                disabled={safePage <= 1}
+                title="首页"
+                aria-label="首页"
+                onClick={() => setPage(1)}
+              >
+                <ChevronsLeft className="size-4" />
+              </Button>
+              <Button
+                variant="outline"
+                size="icon"
+                className="size-9 rounded-lg border-stone-200 bg-white"
+                disabled={safePage <= 1}
+                title="上一页"
+                aria-label="上一页"
+                onClick={() => setPage((value) => Math.max(1, value - 1))}
+              >
+                <ChevronLeft className="size-4" />
+              </Button>
+              <Button
+                variant="outline"
+                size="icon"
+                className="size-9 rounded-lg border-stone-200 bg-white"
+                disabled={safePage >= pageCount}
+                title="下一页"
+                aria-label="下一页"
+                onClick={() => setPage((value) => Math.min(pageCount, value + 1))}
+              >
+                <ChevronRight className="size-4" />
+              </Button>
+              <Button
+                variant="outline"
+                size="icon"
+                className="size-9 rounded-lg border-stone-200 bg-white"
+                disabled={safePage >= pageCount}
+                title="末页"
+                aria-label="末页"
+                onClick={() => setPage(pageCount)}
+              >
+                <ChevronsRight className="size-4" />
+              </Button>
+            </div>
+            {pageCount > 1 ? (
+              <div className="flex items-center gap-1.5">
+                <Input
+                  type="number"
+                  min={1}
+                  max={pageCount}
+                  inputMode="numeric"
+                  value={jumpPageInput}
+                  onChange={(event) => setJumpPageInput(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      handleJumpPage();
+                    }
+                  }}
+                  placeholder={`1-${pageCount}`}
+                  aria-label="跳转到指定页码"
+                  className="h-9 w-24 rounded-lg border-stone-200 bg-white px-2.5 text-center text-sm"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-9 rounded-lg border-stone-200 bg-white px-3 text-xs"
+                  disabled={!jumpPageInput.trim()}
+                  onClick={handleJumpPage}
+                >
+                  跳转
+                </Button>
+              </div>
+            ) : null}
           </div>
           {!isLoading && filteredItems.length === 0 ? <div className="px-6 py-14 text-center text-sm text-stone-500">没有找到图片</div> : null}
         </CardContent>

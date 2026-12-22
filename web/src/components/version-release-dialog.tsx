@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { CheckCircle2, CircleAlert, Clock3, ExternalLink, LoaderCircle } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,7 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import webConfig from "@/constants/common-env";
-import { useVersionCheck } from "@/hooks/use-version-check";
+import { useVersionCheck, type DockerBuildStatus } from "@/hooks/use-version-check";
 import { cn } from "@/lib/utils";
 
 function typeVariant(type: string): "success" | "danger" | "info" | "violet" | "outline" {
@@ -30,6 +31,7 @@ export function VersionReleaseDialog({ className }: { className?: string }) {
     latestVersion,
     releases,
     checking,
+    dockerBuild,
     hasNewVersion,
     checkLatestRelease,
   } = useVersionCheck();
@@ -69,6 +71,7 @@ export function VersionReleaseDialog({ className }: { className?: string }) {
                   {checking ? "检查中..." : "检查更新"}
                 </button>
               }
+              footer={<DockerBuildBadge status={dockerBuild} />}
             />
           </div>
           <div className="max-h-[56vh] space-y-5 overflow-y-auto pr-1">
@@ -106,14 +109,83 @@ export function VersionReleaseDialog({ className }: { className?: string }) {
   );
 }
 
+function DockerBuildBadge({ status }: { status: DockerBuildStatus }) {
+  if (status.state === "idle") return null;
+
+  const content = (() => {
+    switch (status.state) {
+      case "checking":
+        return (
+          <span className="inline-flex items-center gap-1 text-[11px] text-stone-400">
+            <LoaderCircle className="size-3 animate-spin" />
+            正在检查镜像构建状态…
+          </span>
+        );
+      case "ready":
+        return (
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+            <CheckCircle2 className="size-3" />
+            镜像已构建完成，可拉取更新
+          </span>
+        );
+      case "building":
+        return (
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+            <LoaderCircle className="size-3 animate-spin" />
+            镜像构建中，请稍后再拉取
+          </span>
+        );
+      case "failed":
+        return (
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+            <CircleAlert className="size-3" />
+            镜像构建失败
+          </span>
+        );
+      case "missing":
+        return (
+          <span className="inline-flex items-center gap-1 text-[11px] text-stone-400">
+            <Clock3 className="size-3" />
+            未检测到该版本的镜像构建
+          </span>
+        );
+      default:
+        return (
+          <span className="inline-flex items-center gap-1 text-[11px] text-stone-400">
+            暂无法获取镜像构建状态
+          </span>
+        );
+    }
+  })();
+
+  if (status.htmlUrl) {
+    return (
+      <a
+        href={status.htmlUrl}
+        target="_blank"
+        rel="noreferrer"
+        className="mt-1.5 inline-flex items-center gap-1 underline-offset-2 hover:underline"
+        title="查看 GitHub Actions 构建详情"
+      >
+        {content}
+        <ExternalLink className="size-2.5 text-stone-400" />
+      </a>
+    );
+  }
+
+  return <div className="mt-1.5">{content}</div>;
+}
+
 function VersionCard({
   label,
   value,
   action,
+  footer,
 }: {
   label: string;
   value: string;
   action?: ReactNode;
+  footer?: ReactNode;
 }) {
   return (
     <div className="rounded-xl border border-stone-200 bg-white/55 p-3 dark:border-white/10 dark:bg-white/5">
@@ -122,6 +194,7 @@ function VersionCard({
         {action}
       </div>
       <div className="mt-1 text-base font-semibold text-stone-950 dark:text-stone-100">{value}</div>
+      {footer}
     </div>
   );
 }

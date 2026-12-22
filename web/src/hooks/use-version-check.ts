@@ -10,6 +10,55 @@ const latestVersionUrl =
   `https://raw.githubusercontent.com/${webConfig.updateRepo}/main/VERSION`;
 const latestChangelogUrl =
   `https://raw.githubusercontent.com/${webConfig.updateRepo}/main/CHANGELOG.md`;
+const dockerWorkflowRunsUrl =
+  `https://api.github.com/repos/${webConfig.updateRepo}/actions/workflows/docker-publish.yml/runs?per_page=10`;
+
+export type DockerBuildState = "idle" | "checking" | "ready" | "building" | "failed" | "missing" | "error";
+
+export type DockerBuildStatus = {
+  state: DockerBuildState;
+  htmlUrl?: string;
+  updatedAt?: string;
+};
+
+type WorkflowRun = {
+  head_branch?: string | null;
+  status?: string | null;
+  conclusion?: string | null;
+  html_url?: string | null;
+  updated_at?: string | null;
+};
+
+function normalizeTag(version: string) {
+  return version.trim().replace(/^v/i, "");
+}
+
+function resolveDockerBuildStatus(runs: WorkflowRun[], targetVersion: string): DockerBuildStatus {
+  const normalizedTarget = normalizeTag(targetVersion);
+  const matched = runs.find((run) => normalizeTag(String(run.head_branch || "")) === normalizedTarget);
+  if (!matched) {
+    return { state: "missing" };
+  }
+  const htmlUrl = matched.html_url || undefined;
+  const updatedAt = matched.updated_at || undefined;
+  const status = String(matched.status || "").toLowerCase();
+  const conclusion = String(matched.conclusion || "").toLowerCase();
+  if (status === "completed") {
+    return {
+      state: conclusion === "success" ? "ready" : "failed",
+      htmlUrl,
+      updatedAt,
+    };
+  }
+  if (["queued", "in_progress", "waiting", "pending", "requested"].includes(status)) {
+    return {
+      state: "building",
+      htmlUrl,
+      updatedAt,
+    };
+  }
+  return { state: "missing", htmlUrl, updatedAt };
+}
 
 function readLocalReleases(): ReleaseInfo[] {
   return JSON.parse(process.env.NEXT_PUBLIC_APP_RELEASES || "[]");
@@ -37,28 +86,49 @@ export function useVersionCheck() {
   const [latestVersion, setLatestVersion] = useState(currentVersion);
   const [releases, setReleases] = useState<ReleaseInfo[]>(localReleases);
   const [checking, setChecking] = useState(false);
+  const [dockerBuild, setDockerBuild] = useState<DockerBuildStatus>({ state: "idle" });
   const [open, setOpen] = useState(false);
   const hasNewVersion = isNewerVersion(latestVersion, currentVersion);
 
   const checkLatestRelease = useCallback(
     async (showMessage = false) => {
       setChecking(true);
+      setDockerBuild((prev) => ({ ...prev, state: "checking" }));
       try {
-        const [versionResponse, changelogResponse] = await Promise.all([
-          fetch(latestVersionUrl),
-          fetch(latestChangelogUrl),
+        const [versionResponse, changelogResponse, runsResponse] = await Promise.all([
+          fetch(latestVersionUrl, { cache: "no-store" }),
+          fetch(latestChangelogUrl, { cache: "no-store" }),
+          fetch(dockerWorkflowRunsUrl, {
+            cache: "no-store",
+            headers: { Accept: "application/vnd.github+json" },
+          }).catch(() => null),
         ]);
         if (!versionResponse.ok || !changelogResponse.ok) throw new Error();
         const [version, changelog] = await Promise.all([
           versionResponse.text(),
           changelogResponse.text(),
         ]);
-        setLatestVersion(version.trim() || currentVersion);
+        const resolvedVersion = version.trim() || currentVersion;
+        setLatestVersion(resolvedVersion);
         if (changelog.trim()) setReleases(parseChangelog(changelog));
+
+        if (runsResponse && runsResponse.ok) {
+          try {
+            const payload = (await runsResponse.json()) as { workflow_runs?: WorkflowRun[] };
+            const runs = Array.isArray(payload.workflow_runs) ? payload.workflow_runs : [];
+            setDockerBuild(resolveDockerBuildStatus(runs, resolvedVersion));
+          } catch {
+            setDockerBuild({ state: "error" });
+          }
+        } else {
+          setDockerBuild({ state: "error" });
+        }
+
         if (showMessage) toast.success("已获取最新版本信息");
       } catch {
         setLatestVersion(currentVersion);
         setReleases(localReleases);
+        setDockerBuild({ state: "error" });
         if (showMessage) toast.error("获取最新版本信息失败");
       } finally {
         setChecking(false);
@@ -79,6 +149,7 @@ export function useVersionCheck() {
     latestVersion,
     releases,
     checking,
+    dockerBuild,
     hasNewVersion,
     checkLatestRelease,
   };

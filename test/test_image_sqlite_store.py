@@ -204,6 +204,29 @@ class ImageSQLiteStoreTests(unittest.TestCase):
         self.assertEqual(marked, 2)
         self.assertEqual(service.all_referenced_paths(), set())
 
+        # patch_conversation_turns 增量更新、追加与删除轮次，并同步刷新摘要与引用
+        patched = service.patch_conversation_turns(
+            u1,
+            "c1",
+            [
+                {
+                    "id": "turn2",
+                    "prompt": "p2",
+                    "status": "generating",
+                    "referenceImages": [],
+                    "maskImages": [],
+                    "images": [{"id": "img2", "status": "success", "url": "http://app.test/images/2026/12/02/new.webp"}],
+                }
+            ],
+            updated_at="2026-12-02T01:00:00.000Z",
+        )
+        self.assertTrue(patched["ok"])
+        self.assertEqual(service.list_conversations(u1)["items"][0]["turnCount"], 2)
+        self.assertEqual(service.list_conversations(u1)["items"][0]["stats"]["running"], 1)
+        self.assertIn("2026/12/02/new.webp", service.all_referenced_paths())
+        service.patch_conversation_turns(u1, "c1", [], delete_turn_ids=["turn1"])
+        self.assertEqual(len(service.get_conversation(u1, "c1")["turns"]), 1)
+
     def test_tags_atomic_toggle_and_offline_tool_roundtrip(self) -> None:
         store = ImageSQLiteStore(self.db_path)
         store.set_tags("2026/12/18/a.webp", ["风景"])

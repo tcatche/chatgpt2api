@@ -348,6 +348,72 @@ class ImageConversationService:
                 saved += 1
         return {"ok": True, "count": saved}
 
+    def patch_conversation_turns(
+        self,
+        identity: dict[str, object],
+        conversation_id: str,
+        turns: list[dict[str, Any]],
+        *,
+        updated_at: str = "",
+        delete_turn_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        owner = _owner_id(identity)
+        conv_id = _clean(conversation_id)
+        if not conv_id:
+            return {"ok": False, "found": False}
+        if self._sqlite is not None:
+            found = self._sqlite.patch_conversation_turns(
+                owner,
+                conv_id,
+                turns,
+                updated_at=updated_at,
+                delete_turn_ids=delete_turn_ids,
+            )
+            return {"ok": found, "found": found}
+        key = _conversation_key(owner, conv_id)
+        delete_set = {_clean(tid) for tid in (delete_turn_ids or []) if _clean(tid)}
+        incoming_by_id: dict[str, dict[str, Any]] = {}
+        incoming_order: list[str] = []
+        for raw_turn in turns:
+            if not isinstance(raw_turn, dict):
+                continue
+            tid = _clean(raw_turn.get("id"))
+            if not tid:
+                continue
+            if tid not in incoming_by_id:
+                incoming_order.append(tid)
+            incoming_by_id[tid] = raw_turn
+        with self._lock:
+            current = self._items.get(key)
+            if current is None:
+                return {"ok": False, "found": False}
+            existing_turns = current.get("turns") if isinstance(current.get("turns"), list) else []
+            seen_ids: set[str] = set()
+            next_turns: list[Any] = []
+            for turn in existing_turns:
+                if not isinstance(turn, dict):
+                    next_turns.append(turn)
+                    continue
+                tid = _clean(turn.get("id"))
+                if tid in delete_set:
+                    continue
+                if tid in incoming_by_id:
+                    next_turns.append(incoming_by_id[tid])
+                    seen_ids.add(tid)
+                else:
+                    next_turns.append(turn)
+            for tid in incoming_order:
+                if tid not in seen_ids and tid not in delete_set:
+                    next_turns.append(incoming_by_id[tid])
+            updated = {
+                **current,
+                "turns": next_turns,
+                "updatedAt": _clean(updated_at) or _now_iso(),
+            }
+            self._items[key] = updated
+            self._write_item_locked(key, updated)
+        return {"ok": True, "found": True}
+
     def rename_conversation(self, identity: dict[str, object], conversation_id: str, title: str) -> dict[str, Any]:
         owner = _owner_id(identity)
         conv_id = _clean(conversation_id)

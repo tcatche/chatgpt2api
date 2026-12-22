@@ -1,11 +1,12 @@
 "use client";
 
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, Download, LoaderCircle, RotateCcw, Square } from "lucide-react";
+import { Download, Ellipsis, ListChecks, LoaderCircle, RotateCcw, Square, Star } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import type { ImageConversation, ImageTurn } from "@/store/image-conversations";
@@ -71,6 +72,16 @@ function collectFailedImages(conversation: ImageConversation) {
   return failed;
 }
 
+function collectSuccessPrompts(conversation: ImageConversation) {
+  const prompts: string[] = [];
+  for (const turn of conversation.turns) {
+    if (turn.prompt.trim() && turn.images.some((image) => image.status === "success")) {
+      prompts.push(turn.prompt.trim());
+    }
+  }
+  return Array.from(new Set(prompts));
+}
+
 function collectFailedPrompts(conversation: ImageConversation) {
   const prompts: string[] = [];
   for (const turn of conversation.turns) {
@@ -91,6 +102,18 @@ const EXPORT_OPTIONS: ExportOption[] = [
     build: (conversation) => ({
       filename: exportFilename(conversation, "图片地址.txt"),
       content: `${collectSuccessUrls(conversation).join("\n")}\n`,
+      mime: "text/plain",
+    }),
+  },
+  {
+    key: "success-prompts",
+    label: "导出成功提示词",
+    description: "生成成功图片的提示词，txt 一行一条",
+    icon: <Download className="size-3.5" />,
+    count: (conversation) => collectSuccessPrompts(conversation).length,
+    build: (conversation) => ({
+      filename: exportFilename(conversation, "成功提示词.txt"),
+      content: `${collectSuccessPrompts(conversation).join("\n")}\n`,
       mime: "text/plain",
     }),
   },
@@ -173,8 +196,11 @@ export const ConversationToolbar = memo(function ConversationToolbar({
   formatConversationTime,
   className,
 }: ConversationToolbarProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchSelection, setBatchSelection] = useState<string[]>([]);
+  const [batchQuery, setBatchQuery] = useState("");
+  const [batchVisibleCount, setBatchVisibleCount] = useState(50);
   const [batchSubmitting, setBatchSubmitting] = useState(false);
   // ref 同步锁：state 更新要等重渲染，连点两下时靠这个挡住第二次
   const batchLockRef = useRef(false);
@@ -269,6 +295,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
   const handleExport = (option: ExportOption) => {
     const { filename, content, mime } = option.build(conversation);
     downloadTextFile(filename, content, mime);
+    setMenuOpen(false);
   };
 
   const handleBatchRegenerateErrors = async () => {
@@ -277,6 +304,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
     setBatchSubmitting(true);
     try {
       await onBatchRegenerateErrors(conversation.id);
+      setMenuOpen(false);
       setBatchOpen(false);
       setBatchSelection([]);
     } finally {
@@ -291,6 +319,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
     setBatchSubmitting(true);
     try {
       await onBatchRegenerateFavorites(conversation.id);
+      setMenuOpen(false);
       setBatchOpen(false);
       setBatchSelection([]);
     } finally {
@@ -319,29 +348,135 @@ export const ConversationToolbar = memo(function ConversationToolbar({
     setCancelSubmitting(true);
     try {
       await onCancelTasks(conversation.id);
+      setMenuOpen(false);
     } finally {
       cancelLockRef.current = false;
       setCancelSubmitting(false);
     }
   };
 
+  const normalizedQuery = batchQuery.trim().toLowerCase();
+  const indexedTurns = conversation.turns
+    .map((turn, turnIndex) => ({ turn, turnIndex }))
+    .filter(({ turn }) => !normalizedQuery || turn.prompt.toLowerCase().includes(normalizedQuery));
+  // 弹窗倒序优先展示最新轮次，避免 3000+ 轮一次性全量挂载 Checkbox
+  const reversedIndexedTurns = indexedTurns.slice().reverse();
+  const visibleDialogTurns = reversedIndexedTurns.slice(0, batchVisibleCount);
+  const hiddenDialogTurnCount = Math.max(0, reversedIndexedTurns.length - visibleDialogTurns.length);
+  const badgeDotColor = activeImageCount > 0 ? "bg-amber-500" : errorImageCount > 0 ? "bg-rose-500" : "";
+
   return (
-    <div className={cn("flex flex-wrap items-center gap-1.5 text-[10px] sm:text-[11px]", className)}>
-      <Popover>
+    <div className={cn("flex items-center gap-1.5 text-[10px] sm:text-[11px]", className)}>
+      <Popover open={menuOpen} onOpenChange={setMenuOpen}>
         <PopoverTrigger asChild>
           <Button
             type="button"
             variant="outline"
             size="sm"
-            className="h-auto shrink-0 gap-1 rounded-full border-stone-200 bg-white px-2 py-1 text-[10px] font-medium text-stone-600 shadow-none hover:bg-stone-50 sm:px-2.5 sm:py-1.5 sm:text-[11px]"
-            title="导出本会话"
+            className="relative h-auto shrink-0 gap-1 rounded-full border-stone-200 bg-white px-2 py-1 text-[10px] font-medium text-stone-600 shadow-none hover:bg-stone-50 sm:px-2.5 sm:py-1.5 sm:text-[11px]"
+            title="会话操作与导出"
+            aria-label="会话操作与导出"
           >
-            <Download className="size-3" />
-            <span className="hidden sm:inline">导出</span>
-            <ChevronDown className="size-3 opacity-60" />
+            {batchSubmitting || cancelSubmitting ? (
+              <LoaderCircle className="size-3 animate-spin sm:size-3.5" />
+            ) : (
+              <Ellipsis className="size-3 sm:size-3.5" />
+            )}
+            <span className="hidden sm:inline">更多</span>
+            {badgeDotColor ? (
+              <span className={cn("absolute -right-0.5 -top-0.5 size-2 rounded-full ring-2 ring-white", badgeDotColor)} />
+            ) : null}
           </Button>
         </PopoverTrigger>
-        <PopoverContent align="end" className="w-72 p-1.5">
+        <PopoverContent align="start" side="top" className="max-h-[70vh] w-72 overflow-y-auto p-1.5">
+          <div className="px-2.5 pb-1 pt-1 text-[10px] font-medium uppercase tracking-wide text-stone-400">
+            批量与任务
+          </div>
+          {activeImageCount > 0 ? (
+            <button
+              type="button"
+              disabled={cancelSubmitting}
+              onClick={() => void handleCancelTasks()}
+              className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left text-rose-600 transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <span className="mt-0.5">
+                {cancelSubmitting ? <LoaderCircle className="size-3.5 animate-spin" /> : <Square className="size-3.5" />}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-xs font-medium">
+                  取消进行中任务（{activeImageCount}）
+                </span>
+                <span className="mt-0.5 block text-[11px] leading-4 text-rose-400">
+                  保留提示词与参考图，之后可重试
+                </span>
+              </span>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            disabled={errorImageCount === 0 || batchSubmitting}
+            onClick={() => void handleBatchRegenerateErrors()}
+            className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+          >
+            <span className="mt-0.5 text-rose-500">
+              {batchSubmitting ? <LoaderCircle className="size-3.5 animate-spin" /> : <RotateCcw className="size-3.5" />}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-medium text-stone-800">
+                重试出错图片{errorImageCount > 0 ? <span className="ml-1 text-rose-500">（{errorImageCount}）</span> : null}
+              </span>
+              <span className="mt-0.5 block text-[11px] leading-4 text-stone-400">
+                只重跑失败的单张图，已有成功结果不变
+              </span>
+            </span>
+          </button>
+          <button
+            type="button"
+            disabled={favoriteImageCount === 0 || batchSubmitting}
+            onClick={() => void handleBatchRegenerateFavorites()}
+            className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+          >
+            <span className="mt-0.5 text-amber-500">
+              <Star className="size-3.5" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-medium text-stone-800">
+                重生成收藏图片{favoriteImageCount > 0 ? <span className="ml-1 text-amber-600">（{favoriteImageCount}）</span> : null}
+              </span>
+              <span className="mt-0.5 block text-[11px] leading-4 text-stone-400">
+                按收藏张数各再生成一张，原图保留
+              </span>
+            </span>
+          </button>
+          <button
+            type="button"
+            disabled={regenerableIds.length === 0 || batchSubmitting}
+            onClick={() => {
+              setMenuOpen(false);
+              setBatchSelection([]);
+              setBatchQuery("");
+              setBatchVisibleCount(50);
+              setBatchOpen(true);
+            }}
+            className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+          >
+            <span className="mt-0.5 text-stone-400">
+              <ListChecks className="size-3.5" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-medium text-stone-800">
+                按轮次勾选重生成…
+              </span>
+              <span className="mt-0.5 block text-[11px] leading-4 text-stone-400">
+                手动挑选指定轮次重新生成
+              </span>
+            </span>
+          </button>
+
+          <div className="my-1 border-t border-stone-100" />
+          <div className="px-2.5 pb-1 pt-1 text-[10px] font-medium uppercase tracking-wide text-stone-400">
+            导出本会话
+          </div>
           {EXPORT_OPTIONS.map((option) => {
             const count = option.count(conversation);
             const disabled = count === 0;
@@ -366,34 +501,6 @@ export const ConversationToolbar = memo(function ConversationToolbar({
           })}
         </PopoverContent>
       </Popover>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="h-auto shrink-0 gap-1 rounded-full border-stone-200 bg-white px-2 py-1 text-[10px] font-medium text-stone-600 shadow-none hover:bg-stone-50 sm:px-2.5 sm:py-1.5 sm:text-[11px]"
-        title={regenerableIds.length === 0 ? "当前没有可重新生成的轮次（都还在生成中或没有提示词）" : "批量重新生成"}
-        onClick={() => {
-          setBatchSelection([]);
-          setBatchOpen(true);
-        }}
-      >
-        <RotateCcw className="size-3" />
-        <span className="hidden sm:inline">批量重新生成</span>
-      </Button>
-      {activeImageCount > 0 ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="h-auto shrink-0 gap-1 rounded-full border-stone-200 bg-white px-2 py-1 text-[10px] font-medium text-stone-600 shadow-none hover:bg-rose-50 hover:text-rose-600 sm:px-2.5 sm:py-1.5 sm:text-[11px]"
-          title={`取消当前会话中排队和生成中的 ${activeImageCount} 个任务`}
-          disabled={cancelSubmitting}
-          onClick={() => void handleCancelTasks()}
-        >
-          {cancelSubmitting ? <LoaderCircle className="size-3 animate-spin" /> : <Square className="size-3" />}
-          <span className="hidden sm:inline">取消任务{activeImageCount > 0 ? `（${activeImageCount}）` : ""}</span>
-        </Button>
-      ) : null}
 
       <Dialog
         open={batchOpen}
@@ -401,17 +508,27 @@ export const ConversationToolbar = memo(function ConversationToolbar({
           setBatchOpen(open);
           if (!open) {
             setBatchSelection([]);
+            setBatchQuery("");
           }
         }}
       >
         <DialogContent className="w-[min(94vw,640px)] rounded-2xl">
           <DialogHeader className="gap-1">
-            <DialogTitle>批量重新生成</DialogTitle>
+            <DialogTitle>按轮次勾选重新生成</DialogTitle>
             <p className="text-xs leading-5 text-stone-500">
               勾选轮次后每轮各新增一次生成，不覆盖原有结果，会重新消耗额度。
             </p>
           </DialogHeader>
           <div className="flex flex-wrap items-center gap-2">
+            <Input
+              value={batchQuery}
+              onChange={(event) => {
+                setBatchQuery(event.target.value);
+                setBatchVisibleCount(50);
+              }}
+              placeholder="搜索提示词…"
+              className="h-7 min-w-[160px] flex-1 rounded-full px-3 text-xs"
+            />
             <Button
               type="button"
               variant="outline"
@@ -442,7 +559,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
             </button>
           </div>
           <div className="max-h-[46vh] space-y-1.5 overflow-y-auto pr-1">
-            {conversation.turns.map((turn, turnIndex) => {
+            {visibleDialogTurns.map(({ turn, turnIndex }) => {
               const eligible = regenerableIds.includes(turn.id);
               const checked = batchSelection.includes(turn.id);
               const imageCount = Math.max(1, turn.count || turn.images.length || 1);
@@ -490,6 +607,19 @@ export const ConversationToolbar = memo(function ConversationToolbar({
                 </div>
               );
             })}
+            {hiddenDialogTurnCount > 0 ? (
+              <div className="flex justify-center pt-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 rounded-full px-3 text-xs"
+                  onClick={() => setBatchVisibleCount((current) => current + 50)}
+                >
+                  加载更早的 {Math.min(50, hiddenDialogTurnCount)} 轮（还有 {hiddenDialogTurnCount} 轮）
+                </Button>
+              </div>
+            ) : null}
           </div>
           <DialogFooter className="items-center gap-2">
             <span className="mr-auto text-xs text-stone-500">
@@ -497,24 +627,6 @@ export const ConversationToolbar = memo(function ConversationToolbar({
             </span>
             <Button type="button" variant="ghost" onClick={() => setBatchOpen(false)}>
               取消
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              title="只把失败的图片重新提交，已有的成功结果保持不变"
-              disabled={errorImageCount === 0 || batchSubmitting}
-              onClick={() => void handleBatchRegenerateErrors()}
-            >
-              重试出错图片{errorImageCount > 0 ? `（${errorImageCount}）` : ""}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              title="按收藏的张数各再生成一张，原来的图片保留"
-              disabled={favoriteImageCount === 0 || batchSubmitting}
-              onClick={() => void handleBatchRegenerateFavorites()}
-            >
-              重生成收藏图片{favoriteImageCount > 0 ? `（${favoriteImageCount}）` : ""}
             </Button>
             <Button
               type="button"

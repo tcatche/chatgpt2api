@@ -26,6 +26,8 @@ const IMAGE_MANAGER_CHECKBOX_CLASS = "border-stone-300 bg-white/80 dark:border-w
 // 收藏用保留标签实现，不新增后端字段
 const FAVORITE_TAG = "收藏";
 const THUMBNAIL_RATIO_STORAGE_KEY = "chatgpt2api:image-manager:thumbnail-ratio";
+const PAGE_SIZE_STORAGE_KEY = "chatgpt2api:image-manager:page-size";
+const PAGE_SIZE_OPTIONS = [12, 24, 48] as const;
 const DEFAULT_THUMBNAIL_RATIO = "9 / 16";
 const THUMBNAIL_RATIOS = [
   { value: "9 / 16", label: "9:16 竖版" },
@@ -118,6 +120,7 @@ function ImageManagerContent() {
   const [lightboxIndex, setLightboxIndex] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<number>(12);
   const [totalCount, setTotalCount] = useState(0);
   const [unfilteredTotalCount, setUnfilteredTotalCount] = useState(0);
   const [pageCount, setPageCount] = useState(1);
@@ -152,6 +155,10 @@ function ImageManagerContent() {
       if (stored && THUMBNAIL_RATIOS.some((option) => option.value === stored)) {
         setThumbnailRatio(stored);
       }
+      const storedPageSize = Number(window.localStorage.getItem(PAGE_SIZE_STORAGE_KEY));
+      if ((PAGE_SIZE_OPTIONS as readonly number[]).includes(storedPageSize)) {
+        setPageSize(storedPageSize);
+      }
     } catch {
       // localStorage 不可用时沿用默认比例
     }
@@ -180,7 +187,6 @@ function ImageManagerContent() {
   const [thumbnailRatio, setThumbnailRatio] = useState(DEFAULT_THUMBNAIL_RATIO);
   const [isDownloading, setIsDownloading] = useState(false);
 
-  const pageSize = 12;
   const safePage = Math.min(page, pageCount);
   const currentRows = items;
   const lightboxImages = useMemo(
@@ -253,7 +259,7 @@ function ImageManagerContent() {
         setIsLoading(false);
       }
     }
-  }, [startDate, endDate, selectedConversationId, selectedTags, page]);
+  }, [startDate, endDate, selectedConversationId, selectedTags, page, pageSize]);
 
   const handleToggleSelectAllMatching = useCallback(async (checked: boolean) => {
     if (!checked) {
@@ -988,6 +994,31 @@ function ImageManagerContent() {
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2 border-t border-stone-100 px-4 py-3 text-sm text-stone-500">
             <span>第 {safePage} / {pageCount} 页，共 {totalCount} 张</span>
+            <Select
+              value={String(pageSize)}
+              onValueChange={(value) => {
+                const next = Number(value);
+                if (!(PAGE_SIZE_OPTIONS as readonly number[]).includes(next)) return;
+                setPageSize(next);
+                setPage(1);
+                try {
+                  window.localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(next));
+                } catch {
+                  // 忽略本地存储写入失败
+                }
+              }}
+            >
+              <SelectTrigger className="h-9 w-[104px] rounded-lg border-stone-200 bg-white text-xs text-stone-600">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {PAGE_SIZE_OPTIONS.map((size) => (
+                  <SelectItem key={size} value={String(size)}>
+                    {size} 张/页
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <div className="flex items-center gap-1.5">
               <Button
                 variant="outline"

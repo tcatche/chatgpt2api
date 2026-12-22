@@ -295,6 +295,28 @@ export async function saveImageConversation(conversation: ImageConversation): Pr
   });
 }
 
+export async function patchImageConversationTurns(
+  id: string,
+  turns: ImageTurn[],
+  updatedAt: string,
+  deleteTurnIds: string[] = [],
+): Promise<void> {
+  if (turns.length === 0 && deleteTurnIds.length === 0) {
+    return;
+  }
+  await httpRequest<MutationAck>(
+    `/api/image-conversations/${encodeURIComponent(id)}/turns`,
+    {
+      method: "PATCH",
+      body: {
+        turns,
+        delete_turn_ids: deleteTurnIds,
+        updatedAt,
+      },
+    },
+  );
+}
+
 export async function renameImageConversation(id: string, title: string): Promise<void> {
   await httpRequest<MutationAck>(
     `/api/image-conversations/${encodeURIComponent(id)}/rename`,

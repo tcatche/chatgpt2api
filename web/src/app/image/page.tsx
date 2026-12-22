@@ -41,6 +41,7 @@ import {
   getImageConversation,
   getImageConversationStats,
   listImageConversations,
+  patchImageConversationTurns,
   renameImageConversation,
   saveImageConversation,
   saveImageConversations,
@@ -113,7 +114,7 @@ const TASK_POLL_INTERVAL_MS = 2000;
 const TASK_POLL_SLOW_RETRY_AFTER = 10;
 const TASK_POLL_SLOW_RETRY_DELAY_MS = 10000;
 const TASK_POLL_GIVE_UP_AFTER = 60;
-const MAX_HYDRATED_CONVERSATIONS = 12;
+const MAX_HYDRATED_CONVERSATIONS = 4;
 
 function getResultsDistanceFromBottom(element: HTMLElement) {
   return element.scrollHeight - element.scrollTop - element.clientHeight;
@@ -1117,10 +1118,43 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     }
   }, [putHydratedConversation]);
 
+  const persistConversationDelta = useCallback(
+    async (prev: ImageConversation | null, next: ImageConversation) => {
+      if (
+        prev &&
+        prev.id === next.id &&
+        prev.title === next.title &&
+        prev.model === next.model &&
+        prev.turns.length > 0
+      ) {
+        const prevById = new Map(prev.turns.map((turn) => [turn.id, turn]));
+        const nextIds = new Set(next.turns.map((turn) => turn.id));
+        const changedTurns = next.turns.filter((turn) => prevById.get(turn.id) !== turn);
+        const deletedTurnIds = prev.turns
+          .filter((turn) => !nextIds.has(turn.id))
+          .map((turn) => turn.id);
+        if (changedTurns.length === 0 && deletedTurnIds.length === 0) {
+          return;
+        }
+        if (changedTurns.length + deletedTurnIds.length < next.turns.length) {
+          try {
+            await patchImageConversationTurns(next.id, changedTurns, next.updatedAt, deletedTurnIds);
+            return;
+          } catch {
+            // 服务端不存在该会话或增量失败时自动回退全量保存
+          }
+        }
+      }
+      await saveImageConversation(next);
+    },
+    [],
+  );
+
   const persistConversation = async (conversation: ImageConversation) => {
+    const prev = hydratedConversationsRef.current.get(conversation.id) ?? null;
     applyHydratedConversation(conversation);
     try {
-      await saveImageConversation(conversation);
+      await persistConversationDelta(prev, conversation);
     } catch (error) {
       const message = error instanceof Error ? error.message : "未知错误";
       toast.error(`保存生图历史失败：${message}`);
@@ -1145,14 +1179,14 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
       applyHydratedConversation(nextConversation);
       if (options.persist !== false) {
         try {
-          await saveImageConversation(nextConversation);
+          await persistConversationDelta(current, nextConversation);
         } catch (error) {
           const message = error instanceof Error ? error.message : "未知错误";
           toast.error(`保存生图历史失败：${message}`);
         }
       }
     },
-    [applyHydratedConversation, hydrateConversation],
+    [applyHydratedConversation, hydrateConversation, persistConversationDelta],
   );
 
   useEffect(() => {
@@ -1736,7 +1770,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         applyHydratedConversation(nextConversation);
         if (needsPersist) {
           try {
-            await saveImageConversation(nextConversation);
+            await persistConversationDelta(current, nextConversation);
           } catch (error) {
             const message = error instanceof Error ? error.message : "未知错误";
             toast.error(`保存生图历史失败：${message}`);
@@ -1937,7 +1971,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         }
       }
     },
-    [applyHydratedConversation, hydrateConversation, updateConversation],
+    [applyHydratedConversation, hydrateConversation, persistConversationDelta, updateConversation],
   );
 
   const handleRegenerateTurn = useCallback(
@@ -2579,7 +2613,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
 
   return (
     <>
-      <section className="mx-auto grid h-[calc(100dvh-4.5rem)] min-h-0 w-full max-w-[1380px] grid-cols-1 gap-2 overflow-hidden px-0 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] sm:h-[calc(100dvh-4.25rem)] sm:gap-3 sm:px-3 sm:pb-6 lg:grid-cols-[240px_minmax(0,1fr)]">
+      <section className="mx-auto grid h-[calc(100dvh-2.75rem-env(safe-area-inset-top))] min-h-0 w-full max-w-[1380px] grid-cols-1 gap-1 overflow-hidden px-0 pb-[calc(env(safe-area-inset-bottom)+0.25rem)] sm:h-[calc(100dvh-4.25rem)] sm:gap-3 sm:px-3 sm:pb-6 lg:grid-cols-[240px_minmax(0,1fr)]">
         <div className="hidden h-full min-h-0 border-r border-stone-200/70 pr-3 lg:block">
           <ImageSidebar
             conversations={conversations}
@@ -2623,30 +2657,39 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
           </DialogContent>
         </Dialog>
 
-        <div className="flex min-h-0 flex-col gap-2 sm:gap-4">
-          <div className="flex items-center justify-between gap-2 px-1 lg:hidden">
-            <Button
-              variant="outline"
-              className="h-10 flex-1 rounded-2xl border-stone-200 bg-white/90 text-stone-700 shadow-sm"
+        <div className="flex min-h-0 flex-col gap-1 sm:gap-4">
+          <div className="flex h-8 shrink-0 items-center justify-between gap-2 px-2 lg:hidden">
+            <button
+              type="button"
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-stone-200/90 bg-white/85 px-2.5 text-xs font-medium text-stone-700 transition active:bg-stone-100 dark:border-white/10 dark:bg-white/10 dark:text-stone-200"
               onClick={() => setIsHistoryOpen(true)}
             >
-              <History className="mr-2 size-4" />
-              历史记录 ({conversations.length})
-            </Button>
-            <Button
-              className="h-10 rounded-2xl bg-stone-950 text-white shadow-sm"
+              <History className="size-3.5" />
+              <span>历史 ({conversations.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsHistoryOpen(true)}
+              className="min-w-0 flex-1 truncate text-center text-xs font-medium text-stone-500 dark:text-stone-400"
+              title={selectedConversation?.title || "新对话"}
+            >
+              {selectedConversation?.title || "新对话"}
+            </button>
+            <button
+              type="button"
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-stone-950 px-2.5 text-xs font-medium text-white transition active:bg-stone-800 dark:bg-white dark:text-stone-950"
               onClick={handleCreateDraft}
             >
-              <Plus className="size-4" />
-              新建
-            </Button>
+              <Plus className="size-3.5" />
+              <span>新建</span>
+            </button>
           </div>
 
           <div className="relative min-h-0 flex-1">
             <div
               ref={resultsViewportRef}
               onScroll={handleResultsScroll}
-              className="h-full overscroll-contain overflow-y-auto px-1 py-2 sm:px-4 sm:py-4"
+              className="h-full overscroll-contain overflow-y-auto px-1.5 py-1 sm:px-4 sm:py-4"
               style={{ contain: "layout style paint" }}
             >
               {isConversationLoading && selectedConversationId ? (

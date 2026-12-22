@@ -18,6 +18,12 @@ class RenameImageConversationRequest(BaseModel):
     title: str = ""
 
 
+class PatchImageConversationTurnsRequest(BaseModel):
+    turns: list[dict[str, Any]] = Field(default_factory=list)
+    delete_turn_ids: list[str] = Field(default_factory=list)
+    updatedAt: str = ""
+
+
 def create_router() -> APIRouter:
     router = APIRouter()
 
@@ -49,6 +55,25 @@ def create_router() -> APIRouter:
             identity,
             body.conversations,
         )
+
+    @router.patch("/api/image-conversations/{conversation_id}/turns")
+    async def patch_image_conversation_turns(
+        conversation_id: str,
+        body: PatchImageConversationTurnsRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        identity = require_identity(authorization)
+        result = await run_in_threadpool(
+            image_conversation_service.patch_conversation_turns,
+            identity,
+            conversation_id,
+            body.turns,
+            updated_at=body.updatedAt,
+            delete_turn_ids=body.delete_turn_ids,
+        )
+        if not result.get("found"):
+            raise HTTPException(status_code=404, detail={"error": "conversation not found"})
+        return {"ok": True}
 
     @router.post("/api/image-conversations/{conversation_id}/rename")
     async def rename_image_conversation(

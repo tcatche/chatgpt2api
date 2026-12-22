@@ -165,7 +165,7 @@ export function TopNav() {
   return (
     <>
       <header className="border-b border-stone-100/50 dark:border-white/10">
-        <div className="flex min-h-12 flex-col gap-1 px-3 py-2 sm:h-12 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-6 sm:py-0">
+        <div className="flex h-10 flex-col justify-center gap-1 px-3 py-0 sm:h-12 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-6 sm:py-0">
           <div className="flex items-center justify-between gap-2 sm:justify-start sm:gap-3">
             <Sheet>
               <SheetTrigger className="inline-flex size-8 items-center justify-center text-stone-700 transition hover:text-stone-950 sm:hidden dark:text-stone-200 dark:hover:text-white">

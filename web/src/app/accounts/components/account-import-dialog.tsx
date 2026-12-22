@@ -55,11 +55,72 @@ type PendingAccountJsonImport = {
 
 const sessionUrl = "https://chatgpt.com/api/auth/session";
 
+const JWT_STRICT_PATTERN = /^ey[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}$/;
+const JWT_INLINE_PATTERN = /(?:^|[\s"'`,;|:=]|----)(ey[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/;
+
+type ParsedTokenEntry = {
+  access_token: string;
+  email?: string;
+  password?: string;
+  totp_secret?: string;
+  normalizedLine: string;
+};
+
+function parseTokenEntryFromLine(rawLine: string): ParsedTokenEntry | null {
+  const line = rawLine.trim();
+  if (!line) {
+    return null;
+  }
+  if (JWT_STRICT_PATTERN.test(line)) {
+    return { access_token: line, normalizedLine: line };
+  }
+  if (line.includes("----")) {
+    const parts = line.split("----");
+    for (let index = parts.length - 1; index >= 0; index -= 1) {
+      const part = parts[index].trim();
+      if (JWT_STRICT_PATTERN.test(part)) {
+        const email = index >= 1 ? parts[0].trim() : "";
+        const password = index >= 2 ? parts[1].trim() : "";
+        const totp_secret = index >= 3 ? parts[2].trim() : "";
+        const hasCredentials = Boolean(email || password || totp_secret);
+        return {
+          access_token: part,
+          ...(email ? { email } : {}),
+          ...(password ? { password } : {}),
+          ...(totp_secret ? { totp_secret } : {}),
+          normalizedLine: hasCredentials ? `${email}----${password}----${totp_secret}----${part}` : part,
+        };
+      }
+    }
+  }
+  const matched = line.match(JWT_INLINE_PATTERN);
+  if (matched?.[1]) {
+    const token = matched[1].split("----")[0];
+    return { access_token: token, normalizedLine: token };
+  }
+  // 带分隔符但未匹配到 ey... JWT 的行（如表头或缺失 Token 的行）直接忽略
+  if (line.includes("----")) {
+    return null;
+  }
+  return { access_token: line, normalizedLine: line };
+}
+
+function parseTokenEntries(value: string): ParsedTokenEntry[] {
+  const entries: ParsedTokenEntry[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of value.split(/\r?\n/)) {
+    const entry = parseTokenEntryFromLine(rawLine);
+    if (!entry || seen.has(entry.access_token)) {
+      continue;
+    }
+    seen.add(entry.access_token);
+    entries.push(entry);
+  }
+  return entries;
+}
+
 function splitTokens(value: string) {
-  return value
-    .split(/\r?\n/)
-    .map((item) => item.trim())
-    .filter(Boolean);
+  return parseTokenEntries(value).map((entry) => entry.access_token);
 }
 
 function getSessionAccessToken(value: unknown) {
@@ -204,7 +265,17 @@ export function AccountImportDialog({ disabled, onImported }: AccountImportDialo
   };
 
   const handleImportTokenText = async () => {
-    await submitTokens(splitTokens(tokenInput), "Access Token 导入完成");
+    const entries = parseTokenEntries(tokenInput);
+    const tokens = entries.map((entry) => entry.access_token);
+    const accountPayloads: AccountImportPayload[] = entries
+      .filter((entry) => entry.email || entry.password || entry.totp_secret)
+      .map((entry) => ({
+        access_token: entry.access_token,
+        ...(entry.email ? { email: entry.email } : {}),
+        ...(entry.password ? { password: entry.password } : {}),
+        ...(entry.totp_secret ? { totp_secret: entry.totp_secret } : {}),
+      }));
+    await submitTokens(tokens, "Access Token 导入完成", accountPayloads);
   };
 
   // 起授权：拿 authorize URL，立刻在新窗口打开，方便用户登录
@@ -290,18 +361,18 @@ export function AccountImportDialog({ disabled, onImported }: AccountImportDialo
 
     try {
       const content = await readFileAsText(file);
-      const tokens = splitTokens(content);
+      const entries = parseTokenEntries(content);
 
-      if (tokens.length === 0) {
+      if (entries.length === 0) {
         toast.error("TXT 文件里没有读取到有效 Token");
         return;
       }
 
       setTokenInput((prev) => {
-        const next = [...splitTokens(prev), ...tokens];
-        return next.join("\n");
+        const merged = parseTokenEntries(`${prev}\n${entries.map((entry) => entry.normalizedLine).join("\n")}`);
+        return merged.map((entry) => entry.normalizedLine).join("\n");
       });
-      toast.success(`已从 ${file.name} 读取 ${tokens.length} 个 Token`);
+      toast.success(`已从 ${file.name} 读取 ${entries.length} 个 Token`);
     } catch (error) {
       const message = error instanceof Error ? error.message : "读取 TXT 文件失败";
       toast.error(message);
@@ -415,7 +486,7 @@ export function AccountImportDialog({ disabled, onImported }: AccountImportDialo
           <div className="space-y-2">
             <label className="text-sm font-medium text-stone-700">Access Token 列表</label>
             <Textarea
-              placeholder="每行一个 Access Token..."
+              placeholder="每行一个 Access Token，也支持 账号----密码----2FA----ey... 格式（自动提取 ey 开头的 Token）..."
               value={tokenInput}
               onChange={(event) => setTokenInput(event.target.value)}
               className="min-h-56 resize-none rounded-xl border-stone-200"
@@ -425,7 +496,7 @@ export function AccountImportDialog({ disabled, onImported }: AccountImportDialo
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="space-y-1">
                 <div className="text-sm font-medium text-stone-800">从 TXT 文件导入</div>
-                <div className="text-sm leading-6 text-stone-500">支持 `.txt`，文件内容也是一行一个 Token。</div>
+                <div className="text-sm leading-6 text-stone-500">支持 `.txt`，支持纯 Token 或 `账号----密码----...----ey...` 格式，自动提取 Token。</div>
               </div>
               <Button
                 type="button"

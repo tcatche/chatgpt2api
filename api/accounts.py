@@ -124,8 +124,32 @@ def _account_payload_token(item: dict[str, Any]) -> str:
     return str(item.get("access_token") or item.get("accessToken") or "").strip()
 
 
+_JWT_STRICT_RE = re.compile(r"^ey[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}$")
+_JWT_INLINE_RE = re.compile(r"(?:^|[\s\"'`,;|:=]|----)(ey[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})")
+
+
+def _extract_access_token(raw: str) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if _JWT_STRICT_RE.match(text):
+        return text
+    if "----" in text:
+        for part in reversed(text.split("----")):
+            candidate = part.strip()
+            if _JWT_STRICT_RE.match(candidate):
+                return candidate
+    matched = _JWT_INLINE_RE.search(text)
+    if matched:
+        return matched.group(1).split("----", 1)[0]
+    if "----" in text:
+        return ""
+    return text
+
+
 def _unique_tokens(tokens: list[str]) -> list[str]:
-    return list(dict.fromkeys(str(token or "").strip() for token in tokens if str(token or "").strip()))
+    extracted = (_extract_access_token(token) for token in tokens)
+    return list(dict.fromkeys(token for token in extracted if token))
 
 
 def _download_timestamp() -> str:

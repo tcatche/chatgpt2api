@@ -241,6 +241,21 @@ function downloadTokens(accounts: Account[]) {
   URL.revokeObjectURL(url);
 }
 
+function downloadAbnormalAccounts(accounts: Account[]) {
+  const lines = accounts.map(
+    (account) =>
+      `${account.email || ""}----${account.password || ""}----${account.totp_secret || ""}----${account.access_token}`,
+  );
+  const content = `${lines.join("\n")}\n`;
+  const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `abnormal-accounts-${Date.now()}.txt`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
 function displayAccountType(account: Account) {
   return account.type || "Free";
 }
@@ -796,6 +811,18 @@ function AccountsPageContent() {
     setSelectedIds((prev) => prev.filter((id) => !currentRows.some((row) => row.access_token === id)));
   };
 
+  const abnormalAccounts = useMemo(
+    () =>
+      accounts.filter(
+        (item) =>
+          item.status === "异常" &&
+          Boolean(item.email?.trim()) &&
+          Boolean(item.password?.trim()) &&
+          Boolean(item.totp_secret?.trim()),
+      ),
+    [accounts],
+  );
+
   return (
     <>
       <section className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
@@ -833,6 +860,16 @@ function AccountsPageContent() {
               setPage(1);
             }}
           />
+          <Button
+            variant="outline"
+            className="h-10 rounded-xl border-stone-200 bg-white/80 px-4 text-stone-700 hover:bg-white"
+            onClick={() => downloadAbnormalAccounts(abnormalAccounts)}
+            disabled={abnormalAccounts.length === 0}
+            title="仅导出含完整 账号----密码----2FA 的异常账号"
+          >
+            <Download className="size-4" />
+            导出异常账号 ({abnormalAccounts.length})
+          </Button>
           <Button
             variant="outline"
             className="h-10 rounded-xl border-stone-200 bg-white/80 px-4 text-stone-700 hover:bg-white"

@@ -23,6 +23,8 @@ export type Account = {
   status: AccountStatus;
   quota: number;
   email?: string | null;
+  password?: string | null;
+  totp_secret?: string | null;
   user_id?: string | null;
   limits_progress?: Array<{
     feature_name?: string;

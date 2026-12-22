@@ -1,3 +1,5 @@
+import base64
+import json
 import unittest
 from typing import Any
 from unittest import mock
@@ -24,6 +26,14 @@ class MemoryStorage:
 
 def account(token: str, created_at: str) -> dict[str, Any]:
     return {"access_token": token, "created_at": created_at}
+
+
+def _make_jwt(email: str, tag: str = "sig") -> str:
+    header = base64.urlsafe_b64encode(json.dumps({"alg": "RS256", "typ": "JWT"}).encode()).decode().rstrip("=")
+    payload = base64.urlsafe_b64encode(
+        json.dumps({"https://api.openai.com/profile": {"email": email}}).encode()
+    ).decode().rstrip("=")
+    return f"{header}.{payload}.{tag}"
 
 
 class AccountOrderingTests(unittest.TestCase):
@@ -64,6 +74,81 @@ class AccountOrderingTests(unittest.TestCase):
         result = service.delete_accounts(["nope"])
 
         self.assertEqual([item["access_token"] for item in result["items"]], ["newest", "oldest"])
+
+    def test_reimport_same_email_with_new_token_replaces_old_abnormal_account(self) -> None:
+        old_token = _make_jwt("user@example.com", "oldsig")
+        new_token = _make_jwt("user@example.com", "newsig")
+        service = AccountService(
+            MemoryStorage(
+                [
+                    {
+                        "access_token": old_token,
+                        "email": "user@example.com",
+                        "password": "pw1",
+                        "totp_secret": "TOTP1",
+                        "proxy": "http://127.0.0.1:7890",
+                        "status": "异常",
+                        "invalid_count": 3,
+                        "last_refresh_error": "expired",
+                        "created_at": "2026-10-01 08:00:00",
+                    }
+                ]
+            )
+        )
+
+        with mock.patch.object(AccountService, "_save_cumulative_total"):
+            result = service.add_account_items(
+                [
+                    {
+                        "access_token": new_token,
+                        "email": "USER@example.com",
+                        "password": "pw2",
+                        "totp_secret": "TOTP2",
+                    }
+                ]
+            )
+
+        self.assertEqual(result["added"], 0)
+        self.assertEqual(result["skipped"], 1)
+        self.assertEqual(len(result["items"]), 1)
+        item = result["items"][0]
+        self.assertEqual(item["access_token"], new_token)
+        self.assertEqual(item["status"], "正常")
+        self.assertEqual(item["invalid_count"], 0)
+        self.assertIsNone(item["last_refresh_error"])
+        self.assertEqual(item["proxy"], "http://127.0.0.1:7890")
+        self.assertEqual(item["password"], "pw2")
+        self.assertEqual(item["totp_secret"], "TOTP2")
+
+    def test_reimport_plain_jwt_replaces_same_email_and_keeps_credentials(self) -> None:
+        old_token = _make_jwt("plain@example.com", "oldsig")
+        new_token = _make_jwt("plain@example.com", "newsig")
+        service = AccountService(
+            MemoryStorage(
+                [
+                    {
+                        "access_token": old_token,
+                        "email": "plain@example.com",
+                        "password": "pw1",
+                        "totp_secret": "TOTP1",
+                        "status": "异常",
+                        "created_at": "2026-10-01 08:00:00",
+                    }
+                ]
+            )
+        )
+
+        with mock.patch.object(AccountService, "_save_cumulative_total"):
+            result = service.add_accounts([new_token])
+
+        self.assertEqual(result["added"], 0)
+        self.assertEqual(result["skipped"], 1)
+        self.assertEqual(len(result["items"]), 1)
+        item = result["items"][0]
+        self.assertEqual(item["access_token"], new_token)
+        self.assertEqual(item["status"], "正常")
+        self.assertEqual(item["password"], "pw1")
+        self.assertEqual(item["totp_secret"], "TOTP1")
 
 
 if __name__ == "__main__":

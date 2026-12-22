@@ -93,6 +93,16 @@ class AccountService:
         except Exception:
             return {}
 
+    @classmethod
+    def _extract_email_from_jwt(cls, token: str) -> str:
+        payload = cls._decode_jwt_payload(token)
+        profile = payload.get("https://api.openai.com/profile")
+        if isinstance(profile, dict):
+            email = str(profile.get("email") or "").strip()
+            if email:
+                return email
+        return str(payload.get("email") or "").strip()
+
     @staticmethod
     def _parse_time(value: object) -> datetime | None:
         raw = str(value or "").strip()
@@ -221,6 +231,16 @@ class AccountService:
         normalized["quota"] = max(0, int(normalized.get("quota") if normalized.get("quota") is not None else 0))
         normalized["email"] = normalized.get("email") or None
         normalized["user_id"] = normalized.get("user_id") or None
+        password = str(normalized.get("password") or "").strip()
+        if password:
+            normalized["password"] = password
+        else:
+            normalized.pop("password", None)
+        totp_secret = str(normalized.get("totp_secret") or "").strip()
+        if totp_secret:
+            normalized["totp_secret"] = totp_secret
+        else:
+            normalized.pop("totp_secret", None)
         normalized["proxy"] = str(normalized.get("proxy") or "").strip()
         source_type = normalized.get("source_type")
         if not source_type and str(normalized.get("export_type") or "").strip().lower() == "codex":
@@ -1181,7 +1201,43 @@ class AccountService:
             added = 0
             skipped = 0
             for access_token, payload in deduped.items():
+                incoming = dict(payload)
+                if not incoming.get("created_at"):
+                    incoming.pop("created_at", None)
+                for credential_key in ("email", "password", "totp_secret"):
+                    if not str(incoming.get(credential_key) or "").strip():
+                        incoming.pop(credential_key, None)
+
+                incoming_email = str(incoming.get("email") or "").strip() or self._extract_email_from_jwt(access_token)
+                if incoming_email and not incoming.get("email"):
+                    incoming["email"] = incoming_email
+
                 current = self._accounts.get(access_token)
+                replaced_email_match = False
+                if current is None and incoming_email:
+                    email_key = incoming_email.lower()
+                    matched_tokens = [
+                        old_token
+                        for old_token, existing in self._accounts.items()
+                        if str(existing.get("email") or "").strip().lower() == email_key
+                    ]
+                    if matched_tokens:
+                        replaced_email_match = True
+                        matched_records = [self._accounts.pop(old_token) for old_token in matched_tokens]
+                        # 存在多条同邮箱旧记录时合并保留非空凭据，并以最近创建的记录为主
+                        matched_records.sort(key=lambda item: str(item.get("created_at") or ""))
+                        merged_base: dict[str, Any] = {}
+                        for record in matched_records:
+                            for key, val in record.items():
+                                if key in ("email", "password", "totp_secret", "proxy") and not str(val or "").strip():
+                                    continue
+                                merged_base[key] = val
+                        current = merged_base
+                        for old_token in matched_tokens:
+                            self._token_aliases[old_token] = access_token
+                            self._image_inflight.pop(old_token, None)
+                            self._image_cooldown_until.pop(old_token, None)
+
                 if current is None:
                     added += 1
                     self._cumulative_total += 1
@@ -1189,19 +1245,31 @@ class AccountService:
                     current = {"created_at": self._now()}
                 else:
                     skipped += 1
-                incoming = dict(payload)
-                if not incoming.get("created_at"):
-                    incoming.pop("created_at", None)
-                account = self._normalize_account(
-                    {
-                        **current,
-                        **incoming,
-                        "access_token": access_token,
-                        "type": str(incoming.get("type") or current.get("type") or "free"),
-                    }
-                )
+
+                merged_payload: dict[str, Any] = {
+                    **current,
+                    **incoming,
+                    "access_token": access_token,
+                    "type": str(incoming.get("type") or current.get("type") or "free"),
+                }
+                if replaced_email_match:
+                    # 换入新 Token 时清除旧 Token 留下的异常/报错标记
+                    if merged_payload.get("status") == "异常":
+                        merged_payload["status"] = "正常"
+                    merged_payload["invalid_count"] = 0
+                    merged_payload["last_invalid_at"] = None
+                    merged_payload["last_refresh_error"] = None
+                    merged_payload["last_refresh_error_at"] = None
+                    merged_payload["last_token_refresh_error"] = None
+                    merged_payload["last_token_refresh_error_at"] = None
+
+                account = self._normalize_account(merged_payload)
                 if account is not None:
                     self._accounts[access_token] = account
+            if self._accounts:
+                self._index %= len(self._accounts)
+            else:
+                self._index = 0
             self._save_accounts()
             items = self._sort_by_created_desc([dict(item) for item in self._accounts.values()])
             log_service.add(LOG_TYPE_ACCOUNT, f"新增 {added} 个账号，跳过 {skipped} 个",

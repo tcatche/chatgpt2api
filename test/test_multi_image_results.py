@@ -11,6 +11,7 @@ from services.config import config
 from services.openai_backend_api import ImagePollTimeoutError, OpenAIBackendAPI
 from services.protocol.conversation import (
     ConversationRequest,
+    ImageGenerationError,
     ImageOutput,
     _generate_single_image,
     extract_conversation_ids,
@@ -463,7 +464,27 @@ class MultiImageResultTests(unittest.TestCase):
         self.assertTrue(timers[0].cancelled)
         response.close.assert_called_once()
 
-    def test_image_poll_timeout_retry_stops_when_configured_budget_is_exhausted(self) -> None:
+    def test_message_errors_distinguish_blocked_text_and_retrieval(self):
+        for text, blocked, code in [
+            ("拒绝", True, "content_policy_violation"),
+            ("违反了我们的内容政策", False, "content_policy_violation"),
+            ("Here is a description of a tree", False, "no_image_generated"),
+            ("The result could not be retrieved.", False, "image_fetch_failed"),
+        ]:
+            output = ImageOutput(kind="message", model="gpt-image-2", index=1, total=1, text=text, blocked=blocked)
+            with (
+                self.subTest(text=text),
+                mock.patch("services.protocol.conversation.account_service.get_available_access_token", return_value="test"),
+                mock.patch("services.protocol.conversation.account_service.get_account", return_value={}),
+                mock.patch("services.protocol.conversation.account_service.mark_image_result"),
+                mock.patch("services.protocol.conversation.OpenAIBackendAPI"),
+                mock.patch("services.protocol.conversation.stream_image_outputs", return_value=[output]),
+                self.assertRaises(ImageGenerationError) as error,
+            ):
+                _generate_single_image(ConversationRequest(prompt="draw", model="gpt-image-2", message_as_error=True), 1, 1)
+            self.assertEqual(error.exception.code, code)
+
+    def test_image_poll_timeout_fails_once_even_with_budget_remaining(self) -> None:
         backend = mock.Mock()
         backend.image_request_deadline = None
         token = "token-1"
@@ -473,7 +494,7 @@ class MultiImageResultTests(unittest.TestCase):
 
         with (
             mock.patch.dict(config.data, {"image_poll_timeout_secs": 1}),
-            mock.patch("services.protocol.conversation.time.monotonic", side_effect=[100.0, 100.1, 101.2]),
+            mock.patch("services.protocol.conversation.time.monotonic", return_value=100.0),
             mock.patch("services.protocol.conversation.account_service.get_available_access_token", return_value=token) as get_token,
             mock.patch("services.protocol.conversation.account_service.get_account", return_value={"email": "a@example.test"}),
             mock.patch("services.protocol.conversation.account_service.mark_image_result"),

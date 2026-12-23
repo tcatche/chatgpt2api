@@ -101,13 +101,21 @@ def toggle_tag(image_rel: str, tag: str, enabled: bool) -> list[str]:
 
 
 def remove_tags(image_rel: str) -> None:
+    remove_tags_many({image_rel})
+
+
+def remove_tags_many(paths: set[str]) -> None:
+    if not paths:
+        return
     store = _sqlite_store()
     if store is not None:
-        store.remove_tags(image_rel)
+        store.remove_tags_many(paths)
         return
     with _TAGS_LOCK:
         data = load_tags()
-        if data.pop(image_rel, None) is not None:
+        if paths.intersection(data):
+            for rel in paths:
+                data.pop(rel, None)
             save_tags(data)
 
 

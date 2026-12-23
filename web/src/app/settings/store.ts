@@ -218,7 +218,6 @@ function normalizeConfig(config: SettingsConfig): SettingsConfig {
     image_remove_conversation_after_result: Boolean(config.image_remove_conversation_after_result),
     image_remove_conversation_always: Boolean(config.image_remove_conversation_always),
     image_settle_secs: Number(config.image_settle_secs || 2.0),
-    image_timeout_retry_secs: Number(config.image_timeout_retry_secs || 30),
     auto_remove_invalid_accounts: Boolean(config.auto_remove_invalid_accounts),
     auto_remove_rate_limited_accounts: Boolean(config.auto_remove_rate_limited_accounts),
     auto_relogin_after_refresh: Boolean(config.auto_relogin_after_refresh),
@@ -350,7 +349,6 @@ type SettingsStore = {
   setImageRemoveConversationAfterResult: (value: boolean) => void;
   setImageRemoveConversationAlways: (value: boolean) => void;
   setImageSettleSecs: (value: string) => void;
-  setImageTimeoutRetrySecs: (value: string) => void;
   setAutoRemoveInvalidAccounts: (value: boolean) => void;
   setAutoRemoveRateLimitedAccounts: (value: boolean) => void;
   setAutoReloginAfterRefresh: (value: boolean) => void;
@@ -481,7 +479,6 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
         image_remove_conversation_after_result: Boolean(config.image_remove_conversation_after_result),
         image_remove_conversation_always: Boolean(config.image_remove_conversation_always),
         image_settle_secs: Math.max(0.5, Number(config.image_settle_secs) || 2.0),
-        image_timeout_retry_secs: Math.max(1, Number(config.image_timeout_retry_secs) || 30),
         auto_remove_invalid_accounts: Boolean(config.auto_remove_invalid_accounts),
         auto_remove_rate_limited_accounts: Boolean(config.auto_remove_rate_limited_accounts),
         auto_relogin_after_refresh: Boolean(config.auto_relogin_after_refresh),
@@ -617,10 +614,6 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
 
   setImageSettleSecs: (value) => {
     set((state) => state.config ? { config: { ...state.config, image_settle_secs: value } } : {});
-  },
-
-  setImageTimeoutRetrySecs: (value) => {
-    set((state) => state.config ? { config: { ...state.config, image_timeout_retry_secs: value } } : {});
   },
 
   setAutoRemoveInvalidAccounts: (value) => {

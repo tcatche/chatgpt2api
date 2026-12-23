@@ -36,10 +36,6 @@ class ImageBatchTaskRequest(BaseModel):
     tasks: list[ImageBatchTaskItem] = Field(..., min_length=1, max_length=200)
 
 
-class ResumePollRequest(BaseModel):
-    extra_timeout_secs: float = Field(default=30.0, ge=5.0, le=120.0)
-
-
 class ImageTaskQueryRequest(BaseModel):
     ids: list[str] = Field(default_factory=list)
 
@@ -182,23 +178,5 @@ def create_router() -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
         return {"tasks": tasks}
-
-    @router.post("/api/image-tasks/{task_id}/resume-poll")
-    async def resume_image_poll(
-        task_id: str,
-        body: ResumePollRequest,
-        request: Request,
-        authorization: str | None = Header(default=None),
-    ):
-        identity = require_identity(authorization)
-        try:
-            return await run_in_threadpool(
-                image_task_service.resume_poll,
-                identity,
-                task_id,
-                body.extra_timeout_secs,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
 
     return router

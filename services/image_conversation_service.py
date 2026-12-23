@@ -248,6 +248,19 @@ class ImageConversationService:
                             referenced.add(rel)
         return referenced
 
+    def cleanup_protected_paths(self) -> set[str]:
+        """使用同一份引用快照保护参考图、遮罩和跨会话共用的结果图。"""
+        protected: set[str] = set()
+        seen: set[str] = set()
+        for row in self._reference_rows():
+            refs = row["refs"]
+            protected.update(refs.get("references") or [])
+            protected.update(refs.get("masks") or [])
+            results = set(refs.get("results") or [])
+            protected.update(seen.intersection(results))
+            seen.update(results)
+        return protected
+
     def count_path_owners(self) -> dict[str, int]:
         """统计每个相对路径被多少个会话引用，按 (owner_id, conversation_id) 判定共用文件。"""
         owners: dict[str, set[tuple[str, str]]] = {}
@@ -497,14 +510,14 @@ class ImageConversationService:
     @staticmethod
     def _public(item: dict[str, Any]) -> dict[str, Any]:
         result = {key: value for key, value in item.items() if key != "owner_id"}
-        # 兼容没有错误分类的旧记录，仅读取时补全，不改写存储。
+        # 兼容没有分类或旧版未识别的错误，仅读取时补全，不改写存储。
         if isinstance(item.get("turns"), list):
             turns = []
             for turn in item["turns"]:
                 if isinstance(turn, dict) and isinstance(turn.get("images"), list):
                     images = [
-                        {**image, "errorCode": image_error_code(image.get("error"))}
-                        if isinstance(image, dict) and image.get("status") == "error" and not image.get("errorCode")
+                        {**image, "errorCode": image_error_code(image.get("error"), image.get("errorCode"))}
+                        if isinstance(image, dict) and image.get("status") == "error"
                         else image
                         for image in turn["images"]
                     ]

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import io
 import json
+import tarfile
 import tempfile
 import threading
 import time
@@ -9,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from scripts import image_store_tool
+from services.backup_service import BackupService
 from services.image_conversation_service import ImageConversationService
 from services.image_sqlite_store import ImageSQLiteStore, _conversation_filename
 from services.image_task_service import ImageTaskService
@@ -22,6 +25,90 @@ class ImageSQLiteStoreTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
+
+    def test_upgrade_v1_imports_only_index_once(self):
+        store = ImageSQLiteStore(self.db_path)
+        with store.connect(immediate=True) as conn:
+            conn.execute("DROP TABLE image_index")
+            conn.execute("UPDATE image_store_meta SET value='1' WHERE key='schema_version'")
+            conn.execute("INSERT INTO image_store_meta VALUES ('json_import_completed', '1')")
+        old = ImageSQLiteStore(self.db_path, create_if_missing=False)
+        self.assertTrue(old.is_empty())
+        old.export_to_json_dir(self.root / "legacy")
+        self.assertFalse((self.root / "legacy/image_index.json").exists())
+        (self.root / "image_tags.json").write_text('{"stale.png":["old"]}', encoding="utf-8")
+        source = self.root / "image_index.json"
+        source.write_text('{"items":{"ok.png":{},"../bad.png":{}}}', encoding="utf-8")
+        upgraded = ImageSQLiteStore(self.db_path)
+        with self.assertRaises(ValueError):
+            upgraded.ensure_migrated_from_json(self.root)
+        self.assertTrue(source.exists())
+        self.assertIsNone(upgraded.get_meta("index_import_completed"))
+        self.assertEqual(upgraded.load_image_index(), {})
+
+        items = {"a.png": {"webdav": True, "path": "a.png", "width": 200}}
+        source.write_text(json.dumps({"items": items}), encoding="utf-8")
+        self.assertEqual(upgraded.ensure_migrated_from_json(self.root), {"index": 1})
+        self.assertEqual(upgraded.get_meta("schema_version"), "2")
+        self.assertEqual(upgraded.export_snapshot()["tags"], {})
+        self.assertEqual(upgraded.load_image_index(), items)
+        self.assertTrue((self.root / "image_index.json.migrated").exists())
+        upgraded.update_image_index({}, {"a.png"})
+        source.write_text(json.dumps({"items": items}), encoding="utf-8")
+        self.assertIsNone(ImageSQLiteStore(self.db_path).ensure_migrated_from_json(self.root))
+        self.assertEqual(upgraded.load_image_index(), {})
+
+    def test_cleanup_tags_in_bulk_for_both_backends(self):
+        from services import image_tags_service as tags
+
+        for store in (None, ImageSQLiteStore(self.db_path)):
+            with self.subTest(sqlite=store is not None), (
+                mock.patch.object(tags, "_sqlite_store", return_value=store)
+            ), mock.patch.object(tags, "TAGS_FILE", self.root / "image_tags.json"):
+                tags.save_tags({"a.png": ["a"], "b.png": ["b"], "c.png": ["收藏"]})
+                tags.remove_tags_many({"a.png", "b.png", "missing.png"})
+                self.assertEqual(tags.load_tags(), {"c.png": ["收藏"]})
+
+    def test_index_round_trip_and_partial_restore(self):
+        store = ImageSQLiteStore(self.db_path)
+        rel = "inputs/2026/10/01/参考.png"
+        items = {rel: {"rel": rel, "webdav": True, "remote_url": "https://dav.example.test/a.png"}}
+        (self.root / "image_index.json").write_text(json.dumps({"items": items}), encoding="utf-8")
+        self.assertEqual(store.ensure_migrated_from_json(self.root)["index"], 1)
+        exported = self.root / "export"
+        self.assertEqual(store.export_to_json_dir(exported)["index"], 1)
+        restored = ImageSQLiteStore(self.root / "restored.db")
+        restored.import_from_json_dir(exported, require_source=True)
+        self.assertEqual(restored.load_image_index(), items)
+        (exported / "image_index.json").unlink()
+        restored.import_from_json_dir(exported, replace=True, require_source=True)
+        self.assertEqual(restored.load_image_index(), items)
+        self.assertNotIn("index", restored.export_snapshot(include_index=False))
+        (exported / "image_index.json").write_text('{"items":{}}', encoding="utf-8")
+        restored.import_from_json_dir(exported, replace=True, require_source=True)
+        self.assertTrue(restored.is_empty())
+
+    def test_backup_exports_sqlite_index_for_tasks_or_images(self):
+        store = ImageSQLiteStore(self.db_path)
+        items = {"a.png": {"path": "a.png", "local": True}}
+        store.update_image_index(items)
+        with (
+            mock.patch("services.backup_service.config") as cfg,
+            mock.patch("services.backup_service.is_sqlite_image_store", return_value=True),
+            mock.patch("services.backup_service.get_image_sqlite_store", return_value=store),
+        ):
+            cfg.get_storage_backend.return_value.get_backend_info.return_value = {}
+            cfg.images_dir = self.root / "images"
+            cfg.images_dir.mkdir()
+            cfg.app_version = "test"
+            for component in ("image_tasks", "images", "image_conversations"):
+                with self.subTest(component=component):
+                    blob = BackupService()._build_backup_archive({"include": {component: True}}, trigger="test")
+                    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as archive:
+                        if component == "image_conversations":
+                            self.assertNotIn("data/image_index.json", archive.getnames())
+                        else:
+                            self.assertEqual(json.load(archive.extractfile("data/image_index.json")), {"items": items})
 
     def test_migration_marker_prevents_resurrection_after_clear(self) -> None:
         data_dir = self.root / "data"
@@ -45,7 +132,7 @@ class ImageSQLiteStoreTests(unittest.TestCase):
 
         store = ImageSQLiteStore(self.db_path)
         stats = store.ensure_migrated_from_json(data_dir, archive_sources=False)
-        self.assertEqual(stats, {"tasks": 0, "conversations": 1, "tags": 1})
+        self.assertEqual(stats, {"tasks": 0, "conversations": 1, "tags": 1, "index": 0})
 
         # 清空会话后重启，即使旧 JSON 文件仍在，也不得复活已删会话
         store.clear_conversations("u1")
@@ -128,9 +215,6 @@ class ImageSQLiteStoreTests(unittest.TestCase):
         self.assertEqual(db_after_cancel["status"], "error")
         self.assertEqual(db_after_cancel["error"], "已取消")
 
-        # 无效的 resume_poll（针对已完成任务）不得污染活跃缓存
-        with self.assertRaises(ValueError):
-            service.resume_poll(identity, "t1")
         self.assertNotIn("u1:t1", service._tasks)
 
         # 重启恢复：未完成任务标 error 并同步更新 updated_ts，不会被保留期立刻清理掉

@@ -58,7 +58,7 @@ class ConfigLoadingTests(unittest.TestCase):
                 else:
                     module.os.environ["CHATGPT2API_AUTH_KEY"] = old_env_auth_key
 
-    def test_image_timeout_retry_secs_is_normalized_in_public_config(self) -> None:
+    def test_legacy_retry_time_only_affects_internal_cooldown(self) -> None:
         module = self.config_module
         with tempfile.TemporaryDirectory() as tmp_dir:
             config_file = Path(tmp_dir) / "config.json"
@@ -68,8 +68,8 @@ class ConfigLoadingTests(unittest.TestCase):
             )
             store = module.ConfigStore(config_file)
 
-            self.assertEqual(store.image_timeout_retry_secs, 1)
-            self.assertEqual(store.get()["image_timeout_retry_secs"], 1)
+            self.assertEqual(store.image_failure_cooldown_secs, 1)
+            self.assertNotIn("image_timeout_retry_secs", store.get())
 
     def test_image_models_include_builtin_versions_and_normalize_custom_versions(self) -> None:
         module = self.config_module

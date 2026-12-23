@@ -13,6 +13,7 @@ import tiktoken
 
 from services.account_service import account_service
 from services.config import config
+from services.image_errors import image_error_code
 from services.image_storage_service import image_storage_service
 from services.openai_backend_api import (
     ImageContentPolicyError,
@@ -384,6 +385,7 @@ class ImageOutput:
     data: list[dict[str, Any]] = field(default_factory=list)
     account_email: str = ""
     conversation_id: str = ""
+    blocked: bool = False
 
     def to_chunk(self) -> dict[str, Any]:
         chunk: dict[str, Any] = {
@@ -958,7 +960,7 @@ def stream_image_outputs(
         # 尝试从 /backend-api/tasks/ 获取详细错误信息
         detailed_error = _get_detailed_error_from_tasks(backend, conversation_id)
         error_text = detailed_error or message or "Image generation was rejected by upstream policy."
-        yield ImageOutput(kind="message", model=request.model, index=index, total=total, text=error_text, conversation_id=conversation_id)
+        yield ImageOutput(kind="message", model=request.model, index=index, total=total, text=error_text, conversation_id=conversation_id, blocked=True)
         return
     should_poll_for_image = bool(request.images) or last.get("turn_use_case") == "image gen"
     if message and not file_ids and not sediment_ids and not should_poll_for_image and not is_text_reply:
@@ -1125,11 +1127,12 @@ def stream_image_outputs(
                     file_ids.extend(item for item in polled_file_ids if item and item not in file_ids)
                     sediment_ids.extend(item for item in polled_sediment_ids if item and item not in sediment_ids)
                     break  # 轮询成功，退出重试循环
+                except ImagePollTimeoutError:
+                    raise
                 except Exception as exc:
                     error_str = str(exc)
                     is_transient = (
-                        isinstance(exc, ImagePollTimeoutError)
-                        or is_tls_connection_error(error_str)
+                        is_tls_connection_error(error_str)
                         or "upstream" in error_str.lower()
                         or "connection" in error_str.lower()
                         or "timeout" in error_str.lower()
@@ -1141,8 +1144,8 @@ def stream_image_outputs(
                         "error": repr(exc)[:300],
                         "is_transient": is_transient,
                     })
-                    # 如果还有重试次数且不是超时/内容违规错误，继续重试
-                    if poll_attempt < MAX_POLL_RETRIES and not isinstance(exc, (ImagePollTimeoutError, ImageContentPolicyError)):
+                    # 内容违规不重试
+                    if poll_attempt < MAX_POLL_RETRIES and not isinstance(exc, ImageContentPolicyError):
                         # 递增退避：30s, 60s, 90s
                         backoff = 30.0 * poll_attempt
                         logger.info({
@@ -1153,7 +1156,7 @@ def stream_image_outputs(
                         })
                         _sleep_image_retry(backend, backoff)
                         continue
-                    # 超时错误或重试次数用尽，停止重试
+                    # 内容违规或重试次数用尽，停止重试
                     break
 
             if file_ids or sediment_ids:
@@ -1239,11 +1242,12 @@ def stream_image_outputs(
                 file_ids.extend(item for item in polled_file_ids if item and item not in file_ids)
                 sediment_ids.extend(item for item in polled_sediment_ids if item and item not in sediment_ids)
                 break  # 轮询成功，退出重试循环
+            except ImagePollTimeoutError:
+                raise
             except Exception as exc:
                 error_str = str(exc)
                 is_transient = (
-                    isinstance(exc, ImagePollTimeoutError)
-                    or is_tls_connection_error(error_str)
+                    is_tls_connection_error(error_str)
                     or "upstream" in error_str.lower()
                     or "connection" in error_str.lower()
                     or "timeout" in error_str.lower()
@@ -1255,8 +1259,8 @@ def stream_image_outputs(
                     "error": repr(exc)[:300],
                     "is_transient": is_transient,
                 })
-                # 如果还有重试次数且不是超时/内容违规错误，继续重试
-                if poll_attempt < MAX_FALLBACK_POLL_RETRIES and not isinstance(exc, (ImagePollTimeoutError, ImageContentPolicyError)):
+                # 内容违规不重试
+                if poll_attempt < MAX_FALLBACK_POLL_RETRIES and not isinstance(exc, ImageContentPolicyError):
                     # 递增退避：30s, 60s
                     backoff = 30.0 * poll_attempt
                     logger.info({
@@ -1267,7 +1271,7 @@ def stream_image_outputs(
                     })
                     _sleep_image_retry(backend, backoff)
                     continue
-                # 超时错误或重试次数用尽，停止重试
+                # 内容违规或重试次数用尽，停止重试
                 break
         
         if file_ids or sediment_ids:
@@ -1370,15 +1374,12 @@ def _generate_single_image(
     MAX_TLS_RETRIES = 3
     # 连接超时错误最大重试次数（同账号短等待重试）
     MAX_CONN_TIMEOUT_RETRIES = 3
-    # 轮询超时错误最大重试次数（换账号重试）
-    MAX_POLL_TIMEOUT_RETRIES = 4
     # 文件服务并发限流最大重试次数（换账号重试）
     MAX_CONCURRENCY_RETRIES = 3
 
     text_reply_retry_count = 0
     tls_retry_count = 0
     conn_timeout_retry_count = 0
-    poll_timeout_retry_count = 0
     concurrency_retry_count = 0
     account_email = ""
     # 拿到账号槽位后才起表，排队等待时间不计入轮询超时
@@ -1436,11 +1437,19 @@ def _generate_single_image(
                     if account_email and not output.account_email:
                         output.account_email = account_email
                     if output.kind == "message" and request.message_as_error:
+                        # 普通文本回复、结果获取失败也会走 message 分支，不能一律当作审核拒绝。
+                        reason = image_error_code(output.text)
+                        if output.blocked or reason == "content_rejected":
+                            code = "content_policy_violation"
+                        elif reason == "unknown":
+                            code = "no_image_generated"
+                        else:
+                            code = reason
                         raise ImageGenerationError(
-                            output.text or "Image generation was rejected by upstream policy.",
+                            output.text or "upstream completed without generating images",
                             status_code=400,
                             error_type="invalid_request_error",
-                            code="content_policy_violation",
+                            code=code,
                             account_email=account_email,
                             conversation_id=output.conversation_id,
                         )
@@ -1476,27 +1485,6 @@ def _generate_single_image(
             account_service.mark_image_result(token, False)
             if account_email:
                 setattr(exc, "account_email", account_email)
-            # 轮询超时：换账号重试
-            if not emitted_for_token:
-                poll_timeout_retry_count += 1
-                if poll_timeout_retry_count <= MAX_POLL_TIMEOUT_RETRIES and request_deadline > time.monotonic():
-                    logger.warning({
-                        "event": "image_poll_timeout_retry",
-                        "request_token": token,
-                        "account_email": account_email,
-                        "retry_count": poll_timeout_retry_count,
-                        "index": index,
-                        "error": str(exc)[:200],
-                    })
-                    continue
-                logger.warning({
-                    "event": "image_poll_timeout_exhausted_retries",
-                    "request_token": token,
-                    "account_email": account_email,
-                    "retry_count": poll_timeout_retry_count,
-                    "index": index,
-                })
-                raise
             raise
         except ImageContentPolicyError as exc:
             account_service.mark_image_result(token, False)
@@ -1558,7 +1546,7 @@ def _generate_single_image(
             })
             raise
         except Exception as exc:
-            cooldown_secs = float(config.image_timeout_retry_secs) if (
+            cooldown_secs = float(config.image_failure_cooldown_secs) if (
                 isinstance(exc, ImageStreamHardTimeoutError) or is_image_concurrency_error(exc)
             ) else 0.0
             account_service.mark_image_result(token, False, cooldown_secs=cooldown_secs)
@@ -1582,7 +1570,7 @@ def _generate_single_image(
             if not emitted_for_token and is_image_concurrency_error(exc):
                 concurrency_retry_count += 1
                 if concurrency_retry_count <= MAX_CONCURRENCY_RETRIES and request_deadline > time.monotonic():
-                    wait_secs = min(float(config.image_timeout_retry_secs), 10.0)
+                    wait_secs = min(float(config.image_failure_cooldown_secs), 10.0)
                     logger.warning({
                         "event": "image_stream_concurrency_retry",
                         "request_token": token,

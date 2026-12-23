@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from services.config import config
 from services.image_task_service import ImageTaskService
 from services.image_errors import image_error_code
+from services.protocol.conversation import ImageGenerationError
 
 
 OWNER = {"id": "owner-1", "name": "Owner", "role": "admin"}
@@ -60,10 +61,50 @@ class ImageTaskServiceTests(unittest.TestCase):
             ("Connection reset by peer", "network_error"),
             ("未找到参考图", "reference_error"),
             ("已取消", "cancelled"),
+            ("非常抱歉，生成的图片可能违反了我们的内容政策。如果你认为此判断有误，请重试或修改提示语。", "content_rejected"),
+            ("Image generation was rejected by upstream policy.", "content_rejected"),
+            ("上游仅返回文本，未生成图片", "no_image_generated"),
+            ("No image result found in response", "no_image_generated"),
+            ("图片 URL 解析失败", "image_fetch_failed"),
+            ("图片下载失败", "image_fetch_failed"),
+            ("Image generation completed upstream but the result could not be retrieved.", "image_fetch_failed"),
+            ("HTTP 500", "upstream_failure"),
+            ("上游服务异常", "upstream_failure"),
             ("其他异常", "unknown"),
         ]:
             with self.subTest(message=message):
                 self.assertEqual(image_error_code(message), expected)
+
+    def test_task_preserves_specific_error_code_over_message(self):
+        self.assertEqual(image_error_code("生成超时", "upstream_error"), "timeout")
+        self.assertEqual(image_error_code("上游错误", "upstream_text_reply"), "no_image_generated")
+        self.assertEqual(image_error_code("图片下载失败", "unknown"), "image_fetch_failed")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            handler = mock.Mock(side_effect=ImageGenerationError("参考图被拒绝", code="content_policy_violation"))
+            service = self.make_service(Path(tmp_dir) / "tasks.json", handler)
+            service.submit_generation(OWNER, client_task_id="blocked", prompt="cat", model="gpt-image-2",
+                                      size=None, base_url="http://local.test")
+            failed = wait_for_task(service, OWNER, "blocked", "error")
+            self.assertEqual(failed["error_code"], "content_rejected")
+
+    def test_timeout_is_terminal_until_manual_retry_with_new_id(self):
+        handler = mock.Mock(side_effect=[
+            TimeoutError("ChatGPT 生图超时，可能被限流"),
+            {"data": [{"url": "http://example.test/image.png"}]},
+        ])
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            service = self.make_service(Path(tmp_dir) / "tasks.json", handler)
+            params = dict(prompt="cat", model="gpt-image-2", size=None, base_url="http://local.test")
+            service.submit_generation(OWNER, client_task_id="original", **params)
+            failed = wait_for_task(service, OWNER, "original", "error")
+            self.assertEqual(failed["error_code"], "timeout")
+            duplicate = service.submit_generation(OWNER, client_task_id="original", **params)
+            self.assertEqual(duplicate["status"], "error")
+            self.assertEqual(handler.call_count, 1)
+            service.submit_generation(OWNER, client_task_id="manual", **params)
+            wait_for_task(service, OWNER, "manual", "success")
+            self.assertEqual(handler.call_count, 2)
+            self.assertEqual(wait_for_task(service, OWNER, "original", "error")["error_code"], "timeout")
 
     def test_duplicate_submit_uses_existing_task(self):
         with tempfile.TemporaryDirectory() as tmp_dir:

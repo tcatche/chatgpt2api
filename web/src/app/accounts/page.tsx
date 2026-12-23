@@ -4,12 +4,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps } from "react";
 import {
   ArrowDownWideNarrow,
+  ArrowUpDown,
   Ban,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   CircleAlert,
   CircleOff,
+  Clock3,
   Copy,
   Download,
   Link2,
@@ -85,33 +87,161 @@ const statusMeta: Record<
 };
 
 const metricCards = [
-  { key: "total", label: "账户总数", color: "text-stone-900", icon: UserRound },
-  { key: "active", label: "正常账户", color: "text-emerald-600", icon: CheckCircle2 },
-  { key: "limited", label: "限流账户", color: "text-orange-500", icon: CircleAlert },
-  { key: "abnormal", label: "异常账户", color: "text-rose-500", icon: CircleOff },
-  { key: "disabled", label: "禁用账户", color: "text-stone-500", icon: Ban },
-  { key: "quota", label: "剩余额度", color: "text-blue-500", icon: RefreshCw },
+  { key: "total", filter: "all", label: "账户总数", color: "text-stone-900", icon: UserRound },
+  { key: "active", filter: "正常", label: "正常账户", color: "text-emerald-600", icon: CheckCircle2 },
+  { key: "limited", filter: "限流", label: "限流账户", color: "text-orange-500", icon: CircleAlert },
+  { key: "abnormal", filter: "异常", label: "异常账户", color: "text-rose-500", icon: CircleOff },
+  { key: "disabled", filter: "禁用", label: "禁用账户", color: "text-stone-500", icon: Ban },
+  { key: "quota", filter: "available", label: "剩余额度", color: "text-blue-500", icon: RefreshCw },
 ] as const;
+
+const recoveryWindows = [
+  { key: "within1", label: "1 小时内", hours: 1 },
+  { key: "within3", label: "3 小时内", hours: 3 },
+  { key: "within6", label: "6 小时内", hours: 6 },
+  { key: "within12", label: "12 小时内", hours: 12 },
+  { key: "within24", label: "24 小时内", hours: 24 },
+] as const;
+const recoveryExtras = [
+  { key: "due", label: "已到期待刷新" },
+  { key: "later", label: "超过 24 小时" },
+  { key: "undated", label: "时间未知" },
+] as const;
+const recoveryOptions = [...recoveryWindows, ...recoveryExtras];
+type RecoveryKey = (typeof recoveryOptions)[number]["key"];
+type StatusFilter = (typeof metricCards)[number]["filter"] | RecoveryKey;
+
+function restoreTime(value?: string | null) {
+  const time = Date.parse(value?.trim().replace(" ", "T") ?? "");
+  return Number.isFinite(time) ? time : null;
+}
+
+function recoveryBuckets(account: Account, now: number): RecoveryKey[] {
+  if (account.status !== "限流") return [];
+  const at = restoreTime(account.restore_at);
+  if (at === null) return ["undated"];
+  const remaining = at - now;
+  if (remaining <= 0) return ["due"];
+  if (remaining > 24 * 3_600_000) return ["later"];
+  return recoveryWindows.filter(({ hours }) => remaining <= hours * 3_600_000).map(({ key }) => key);
+}
+
+function RecoveryTimeline({ counts, selected, onChange }: {
+  counts: Map<RecoveryKey, number>;
+  selected: RecoveryKey | undefined;
+  onChange: (filter: StatusFilter) => void;
+}) {
+  const total = (counts.get("within24") ?? 0) + recoveryExtras.reduce((sum, item) => sum + (counts.get(item.key) ?? 0), 0);
+  if (!total && !selected) return null;
+
+  return (
+    <section aria-label="额度恢复时间线" className="space-y-3 rounded-2xl border border-white/80 bg-white/90 p-4 shadow-sm dark:border-white/10 dark:bg-stone-900">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 className="flex items-center gap-2 text-sm font-medium">
+          <Clock3 className="size-4 text-orange-500" />额度恢复时间线
+        </h2>
+        <span className="text-xs text-stone-500">全池限流 {total} 个</span>
+        {selected && (
+          <button type="button" className="ml-auto text-xs text-blue-600 hover:underline" onClick={() => onChange("all")}>
+            清除时间筛选
+          </button>
+        )}
+      </div>
+      <div className="grid gap-1.5 sm:grid-cols-5">
+        {recoveryWindows.map(({ key, label }) => {
+          const count = counts.get(key) ?? 0;
+          const active = selected === key;
+          return (
+            <button
+              type="button"
+              key={key}
+              aria-pressed={active}
+              disabled={!count && !active}
+              onClick={() => onChange(active ? "all" : key)}
+              className={cn(
+                "grid grid-cols-[5rem_1fr_3.5rem] items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition sm:grid-cols-[1fr_auto]",
+                active ? "border-orange-400 bg-orange-50 dark:bg-orange-950/40" : "border-transparent enabled:hover:bg-stone-100 dark:enabled:hover:bg-white/5",
+              )}
+            >
+              <span>{label}</span>
+              <span aria-hidden="true" className="h-1.5 overflow-hidden rounded-full bg-stone-100 sm:order-last sm:col-span-2 dark:bg-stone-700">
+                <span className="block h-full rounded-full bg-orange-400" style={{ width: (100 * count) / Math.max(1, total) + "%" }} />
+              </span>
+              <span className="text-right font-semibold tabular-nums">{count} 个</span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        {recoveryExtras.map(({ key, label }) => (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={selected === key}
+            disabled={!counts.get(key) && selected !== key}
+            onClick={() => onChange(selected === key ? "all" : key)}
+            className={cn(
+              "rounded-full border px-2.5 py-1 tabular-nums disabled:opacity-60",
+              selected === key ? "border-orange-400 text-orange-600" : "border-stone-200 enabled:hover:border-stone-400",
+            )}
+          >
+            {label} {counts.get(key) ?? 0} 个
+          </button>
+        ))}
+        <span className="text-stone-500 sm:ml-auto">按预计恢复时间累计，实际额度以刷新为准</span>
+      </div>
+    </section>
+  );
+}
+
+const sortColumns = [
+  { key: "created_at", label: "创建时间", width: "w-32" },
+  { key: "quota", label: "额度", width: "w-24" },
+  { key: "restore_at", label: "恢复时间", width: "w-40" },
+  { key: "expires_at", label: "Token 过期", width: "w-40" },
+  { key: "image_inflight", label: "在途", width: "w-20" },
+  { key: "success", label: "成功", width: "w-20" },
+  { key: "fail", label: "失败", width: "w-20" },
+  { key: "abnormal_count", label: "异常次数", width: "w-28" },
+] as const;
+
+type SortKey = (typeof sortColumns)[number]["key"];
+type AccountSort = { key: SortKey; direction: "asc" | "desc" };
+
+function createdTime(value?: string | null) {
+  if (!value) return null;
+  const iso = value.replace(" ", "T");
+  const time = Date.parse(/(Z|[+-]\d\d:?\d\d)$/i.test(iso) ? iso : iso + "Z");
+  return Number.isFinite(time) ? time : null;
+}
+
+function sortValue(account: Account, key: SortKey) {
+  switch (key) {
+    case "created_at":
+      return createdTime(account.created_at);
+    case "restore_at":
+      return restoreTime(account.restore_at);
+    case "expires_at":
+      return readJwtExpiresAt(account.access_token);
+    default:
+      return account[key] ?? 0;
+  }
+}
 
 function formatQuota(account: Account) {
   return String(Math.max(0, account.quota));
 }
 
-function formatRestoreAt(value?: string | null) {
-  if (!value) {
-    return { absolute: "—", relative: "" };
-  }
-
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return { absolute: value, relative: "" };
-  }
-
-  const diffMs = Math.max(0, date.getTime() - Date.now());
-  const totalHours = Math.ceil(diffMs / (1000 * 60 * 60));
-  const days = Math.floor(totalHours / 24);
-  const hours = totalHours % 24;
-  const relative = diffMs > 0 ? `剩余 ${days}d ${hours}h` : "已到恢复时间";
+function formatRestoreAt(value: string | null | undefined, now: number) {
+  const at = restoreTime(value);
+  if (at === null) return { absolute: "—", relative: "" };
+  const date = new Date(at);
+  const minutes = Math.ceil((at - now) / 60_000);
+  const hours = Math.floor(minutes / 60);
+  const relative = minutes <= 0 ? "已到恢复时间"
+    : hours >= 24 ? `剩余 ${Math.floor(hours / 24)} 天 ${hours % 24} 小时`
+    : hours ? `剩余 ${hours} 小时 ${minutes % 60} 分`
+    : `剩余 ${minutes} 分钟`;
 
   const pad = (num: number) => String(num).padStart(2, "0");
   // 恢复时间都在近期，年份没有参考价值，只保留 月-日 时:分:秒
@@ -126,6 +256,26 @@ function sumAvailableQuota(accounts: Account[]) {
   const availableAccounts = accounts.filter((account) => account.status === "正常");
   return availableAccounts.reduce((sum, account) => sum + Math.max(0, account.quota), 0);
 }
+
+function summarizeAccounts(accounts: Account[]) {
+  const total = accounts.length;
+  const active = accounts.filter((item) => item.status === "正常").length;
+  const limited = accounts.filter((item) => item.status === "限流").length;
+  const abnormal = accounts.filter((item) => item.status === "异常").length;
+  const disabled = accounts.filter((item) => item.status === "禁用").length;
+  const quota = sumAvailableQuota(accounts);
+
+  return { total, active, limited, abnormal, disabled, quota };
+}
+
+type PoolSummary = ReturnType<typeof summarizeAccounts>;
+type RefreshComparison = {
+  before: PoolSummary;
+  after: PoolSummary;
+  refreshed: number;
+  failed: number;
+  time: string;
+};
 
 function formatAccountTimestamp(value?: string | null) {
   if (!value) {
@@ -272,8 +422,9 @@ function AccountsPageContent() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState<AccountStatus | "all">("all");
-  const [sortByAbnormal, setSortByAbnormal] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [sort, setSort] = useState<AccountSort | null>(null);
+  const [comparison, setComparison] = useState<RefreshComparison | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState("10");
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
@@ -301,7 +452,7 @@ function AccountsPageContent() {
     email: "",
   });
   const progressRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const [refreshSummary, setRefreshSummary] = useState<Record<(typeof metricCards)[number]["key"], number> | null>(null);
+  const [refreshSummary, setRefreshSummary] = useState<PoolSummary | null>(null);
 
   const loadAccounts = async (silent = false) => {
     if (!silent) {
@@ -348,22 +499,49 @@ function AccountsPageContent() {
     };
   }, []);
 
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const timer = window.setInterval(tick, 60_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, []);
+
+  const recoveryFilter = recoveryOptions.find(({ key }) => key === statusFilter)?.key;
+  const recoveryCounts = useMemo(() => {
+    const counts = new Map<RecoveryKey, number>();
+    for (const account of accounts) {
+      for (const key of recoveryBuckets(account, now)) counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [accounts, now]);
+
   const filteredAccounts = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
     const matched = accounts.filter((account) => {
       const searchMatched =
         normalizedQuery.length === 0 || (account.email ?? "").toLowerCase().includes(normalizedQuery);
       const typeMatched = typeFilter === "all" || displayAccountType(account) === typeFilter;
-      const statusMatched = statusFilter === "all" || account.status === statusFilter;
-      return searchMatched && typeMatched && statusMatched;
+      if (!searchMatched || !typeMatched) return false;
+      if (recoveryFilter) return recoveryBuckets(account, now).includes(recoveryFilter);
+      if (statusFilter === "available") return account.status === "正常" && account.quota > 0;
+      return statusFilter === "all" || account.status === statusFilter;
     });
-    if (!sortByAbnormal) {
-      return matched;
-    }
+    if (!sort) return matched;
+    const direction = sort.direction === "asc" ? 1 : -1;
     return matched
-      .slice()
-      .sort((a, b) => (b.abnormal_count ?? 0) - (a.abnormal_count ?? 0));
-  }, [accounts, query, sortByAbnormal, statusFilter, typeFilter]);
+      .map((account) => ({ account, value: sortValue(account, sort.key) }))
+      .sort((a, b) => {
+        if (a.value === b.value) return 0;
+        if (a.value === null) return 1;
+        if (b.value === null) return -1;
+        return direction * (a.value - b.value);
+      })
+      .map(({ account }) => account);
+  }, [accounts, query, sort, statusFilter, typeFilter, recoveryFilter, now]);
 
   const pageCount = Math.max(1, Math.ceil(filteredAccounts.length / Number(pageSize)));
   const safePage = Math.min(page, pageCount);
@@ -372,16 +550,7 @@ function AccountsPageContent() {
   const allCurrentSelected =
     currentRows.length > 0 && currentRows.every((row) => selectedIds.includes(row.access_token));
 
-  const summary = useMemo(() => {
-    const total = accounts.length;
-    const active = accounts.filter((item) => item.status === "正常").length;
-    const limited = accounts.filter((item) => item.status === "限流").length;
-    const abnormal = accounts.filter((item) => item.status === "异常").length;
-    const disabled = accounts.filter((item) => item.status === "禁用").length;
-    const quota = sumAvailableQuota(accounts);
-
-    return { total, active, limited, abnormal, disabled, quota };
-  }, [accounts]);
+  const summary = useMemo(() => summarizeAccounts(accounts), [accounts]);
 
   const accountTypeOptions = useMemo(
     () => [
@@ -434,6 +603,19 @@ function AccountsPageContent() {
     }
   };
 
+  const applyRefresh = (result: AccountRefreshResponse) => {
+    setComparison({
+      before: summary,
+      after: summarizeAccounts(result.items),
+      refreshed: result.refreshed,
+      failed: result.errors?.length ?? 0,
+      time: new Date().toLocaleTimeString("zh-CN"),
+    });
+    setAccounts(result.items);
+    const tokens = new Set(result.items.map((item) => item.access_token));
+    setSelectedIds((prev) => prev.filter((id) => tokens.has(id)));
+  };
+
   const handleRefreshAccounts = async (accessTokens: string[]) => {
     if (accessTokens.length === 0) {
       toast.error("没有需要刷新的账户");
@@ -447,8 +629,7 @@ function AccountsPageContent() {
         // 单账号：轮询等待完成
         await pollRefreshProgress(progress_id, (progress) => {
           if (progress.done && progress.result) {
-            setAccounts(progress.result.items);
-            setSelectedIds((prev) => prev.filter((id) => progress.result!.items.some((item) => item.access_token === id)));
+            applyRefresh(progress.result);
           }
         });
       } catch (error) {
@@ -539,9 +720,7 @@ function AccountsPageContent() {
         }, 300);
       });
 
-      // 刷新完成，更新数据
-      setAccounts(data.items);
-      setSelectedIds((prev) => prev.filter((id) => data.items.some((item) => item.access_token === id)));
+      applyRefresh(data);
 
       const relogined = data.relogined ?? 0;
 
@@ -974,25 +1153,72 @@ function AccountsPageContent() {
       </Dialog>
 
       <section className="space-y-3">
-        <div className="grid gap-3 md:grid-cols-3 xl:grid-cols-6">
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
           {metricCards.map((item) => {
             const Icon = item.icon;
             const value = (refreshSummary ?? summary)[item.key];
+            const reset = item.filter === "all";
+            const selected = statusFilter === item.filter && (!reset || (!query && typeFilter === "all"));
             return (
-              <Card key={item.key} className="rounded-2xl border-white/80 bg-white/90 shadow-sm">
-                <CardContent className="p-4">
-                  <div className="mb-4 flex items-start justify-between">
-                    <span className="text-xs font-medium text-stone-400">{item.label}</span>
-                    <Icon className="size-4 text-stone-400" />
-                  </div>
-                  <div className={cn("text-[1.75rem] font-semibold tracking-tight", item.color)}>
-                    {value}
-                  </div>
-                </CardContent>
-              </Card>
+              <button
+                type="button"
+                key={item.key}
+                aria-pressed={selected}
+                title={reset ? "清空所有筛选" : selected ? "取消状态筛选" :
+                  item.filter === "available" ? "仅查看有剩余额度的正常账户" : "仅查看" + item.label}
+                onClick={() => {
+                  if (reset) {
+                    setQuery("");
+                    setTypeFilter("all");
+                  }
+                  setStatusFilter(selected ? "all" : item.filter);
+                  setPage(1);
+                }}
+                className={cn(
+                  "min-w-0 rounded-2xl border bg-white/90 p-4 text-left shadow-sm transition hover:border-stone-300 focus-visible:ring-2",
+                  selected ? "border-stone-400 ring-1 ring-stone-200" : "border-white/80",
+                )}
+              >
+                <span className="mb-3 flex items-center justify-between text-xs font-medium text-stone-500">
+                  {item.label}
+                  <Icon className={cn("size-4", selected ? item.color : "text-stone-400")} />
+                </span>
+                <span className={cn("break-all text-[1.75rem] font-semibold tracking-tight tabular-nums", item.color)}>
+                  {value}
+                </span>
+              </button>
             );
           })}
         </div>
+        <RecoveryTimeline
+          counts={recoveryCounts}
+          selected={recoveryFilter}
+          onChange={(filter) => {
+            setStatusFilter(filter);
+            setPage(1);
+          }}
+        />
+        {comparison && (
+          <div role="status" className="rounded-2xl border border-stone-200 bg-white/90 px-4 py-3 text-xs text-stone-600">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="font-medium text-stone-800">最近一次刷新 · 全池变化</span>
+              <span>{comparison.time}</span>
+              <span>成功 {comparison.refreshed} 个，失败 {comparison.failed} 个</span>
+              <button className="ml-auto hover:underline" type="button" onClick={() => setComparison(null)}>收起</button>
+            </div>
+            <div className="mt-2 flex flex-wrap gap-x-5 gap-y-2 tabular-nums">
+              {metricCards.map(({ key, label }) => {
+                const delta = comparison.after[key] - comparison.before[key];
+                return (
+                  <span key={key}>
+                    {label} {comparison.before[key]} → {comparison.after[key]}
+                    {delta !== 0 && <strong className="ml-1 text-stone-900">({delta > 0 ? "+" : ""}{delta})</strong>}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        )}
         <Card className="rounded-2xl border-white/80 bg-white/90 shadow-sm">
           <CardContent className="p-4">
             <div className="mb-3 text-sm font-medium text-stone-700">
@@ -1074,7 +1300,7 @@ function AccountsPageContent() {
             <Select
               value={statusFilter}
               onValueChange={(value) => {
-                setStatusFilter(value as AccountStatus | "all");
+                setStatusFilter(value as StatusFilter);
                 setPage(1);
               }}
             >
@@ -1086,6 +1312,10 @@ function AccountsPageContent() {
                   <SelectItem key={option.value} value={option.value}>
                     {option.label}
                   </SelectItem>
+                ))}
+                <SelectItem value="available">正常且有额度</SelectItem>
+                {recoveryOptions.map(({ key, label }) => (
+                  <SelectItem key={key} value={key}>限流 · {label}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
@@ -1174,30 +1404,32 @@ function AccountsPageContent() {
                     <th className="w-28 px-4 py-3">类型</th>
                     <th className="w-24 px-4 py-3">来源</th>
                     <th className="w-24 px-4 py-3">状态</th>
-                    <th className="w-32 px-4 py-3">创建时间</th>
-                    <th className="w-24 px-4 py-3">额度</th>
-                    <th className="w-40 px-4 py-3">恢复时间</th>
-                    <th className="w-40 px-4 py-3">Token 过期</th>
-                    <th className="w-18 px-4 py-3">在途</th>
-                    <th className="w-18 px-4 py-3">成功</th>
-                    <th className="w-18 px-4 py-3">失败</th>
-                    <th className="w-24 px-4 py-3">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSortByAbnormal((prev) => !prev);
-                          setPage(1);
-                        }}
-                        className={cn(
-                          "inline-flex items-center gap-1 transition hover:text-stone-700",
-                          sortByAbnormal && "font-semibold text-rose-600",
-                        )}
-                        title={sortByAbnormal ? "当前按异常次数降序，点击恢复默认排序" : "点击按异常次数从高到低排序"}
-                      >
-                        <span>异常次数</span>
-                        <ArrowDownWideNarrow className="size-3.5" />
-                      </button>
-                    </th>
+                    {sortColumns.map(({ key, label, width }) => {
+                      const direction = sort?.key === key ? sort.direction : null;
+                      const next = direction === "desc" ? "asc" : direction === "asc" ? null : "desc";
+                      return (
+                        <th
+                          key={key}
+                          className={cn(width, "px-4 py-3")}
+                          aria-sort={direction === "asc" ? "ascending" : direction === "desc" ? "descending" : undefined}
+                        >
+                          <button
+                            type="button"
+                            className={cn("inline-flex items-center gap-1 whitespace-nowrap hover:text-stone-700", direction && "text-stone-900")}
+                            onClick={() => {
+                              setSort(next ? { key, direction: next } : null);
+                              setPage(1);
+                            }}
+                            title={next ? "点击按" + label + (next === "asc" ? "升序" : "降序") : "点击恢复默认排序"}
+                          >
+                            {label}
+                            {direction ? (
+                              <ArrowDownWideNarrow className={cn("size-3.5", direction === "asc" && "rotate-180")} />
+                            ) : <ArrowUpDown className="size-3.5" />}
+                          </button>
+                        </th>
+                      );
+                    })}
                     <th className="w-24 px-4 py-3">操作</th>
                   </tr>
                 </thead>
@@ -1296,13 +1528,11 @@ function AccountsPageContent() {
                         </td>
                         <td className="px-4 py-3 text-xs leading-5 text-stone-500">
                           {(() => {
-                            const raw = (account as any).created_at;
-                            if (!raw) return "—";
-                            try {
-                              const d = new Date(raw + "Z");
-                              if (isNaN(d.getTime())) return String(raw).slice(0, 10);
-                              return d.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
-                            } catch { return String(raw).slice(0, 10); }
+                            const time = createdTime(account.created_at);
+                            if (time === null) return account.created_at?.slice(0, 10) || "—";
+                            return new Date(time).toLocaleDateString("zh-CN", {
+                              month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+                            });
                           })()}
                         </td>
                         <td className="px-4 py-3">
@@ -1312,7 +1542,7 @@ function AccountsPageContent() {
                         </td>
                         <td className="px-4 py-3 text-xs leading-5 text-stone-500">
                           {(() => {
-                            const restore = formatRestoreAt(account.restore_at);
+                            const restore = formatRestoreAt(account.restore_at, now);
                             return (
                               <div className="space-y-0.5">
                                 {restore.relative ? <div className="font-medium text-stone-700">{restore.relative}</div> : null}

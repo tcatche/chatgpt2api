@@ -193,7 +193,6 @@ export type SettingsConfig = {
   image_remove_conversation_after_result?: boolean;
   image_remove_conversation_always?: boolean;
   image_settle_secs?: number | string;
-  image_timeout_retry_secs?: number | string;
   auto_remove_invalid_accounts?: boolean;
   auto_remove_rate_limited_accounts?: boolean;
   auto_relogin_after_refresh?: boolean;
@@ -632,13 +631,6 @@ export async function cancelImageTasks(ids: string[]) {
   }>("/api/image-tasks/cancel", {
     method: "POST",
     body: { ids },
-  });
-}
-
-export async function resumeImagePoll(taskId: string, extraTimeoutSecs = 30) {
-  return httpRequest<ImageTask>(`/api/image-tasks/${encodeURIComponent(taskId)}/resume-poll`, {
-    method: "POST",
-    body: { extra_timeout_secs: extraTimeoutSecs },
   });
 }
 

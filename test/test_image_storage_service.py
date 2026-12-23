@@ -9,6 +9,7 @@ from unittest import mock
 from PIL import Image
 
 from services.config import _normalize_image_storage_settings
+from services.image_sqlite_store import ImageSQLiteStore
 from services.image_storage_service import ImageStorageService
 
 
@@ -71,6 +72,28 @@ class ImageStorageServiceTests(unittest.TestCase):
 
     def service(self) -> ImageStorageService:
         return ImageStorageService(self.data_dir / "image_index.json")
+
+    def test_sqlite_single_file_operations_and_local_cleanup(self):
+        store = ImageSQLiteStore(self.data_dir / "images.db")
+        service = ImageStorageService(self.data_dir / "image_index.json", sqlite_store=store)
+        self.settings.update({"enabled": True, "mode": "both", "webdav_url": "https://dav.example.test"})
+        payload = png_bytes()
+        with mock.patch("services.image_storage_service.WebDAVClient", FakeWebDAVClient):
+            with mock.patch.object(store, "load_image_index", side_effect=AssertionError("full scan")):
+                saved = service.save(payload, "http://app.test")
+                self.assertEqual(store.get_index_item(saved.rel)["width"], 2)
+                (self.images_dir / saved.rel).unlink()
+                self.assertTrue(service.exists(saved.rel))
+                self.assertEqual(service.get_bytes(saved.rel), payload)
+            self.assertEqual(service.forget_local_files([saved.rel]), set())
+            item = store.get_index_item(saved.rel)
+            self.assertEqual(item["storage"], "webdav")
+            self.assertFalse(item["local"])
+            with mock.patch.object(store, "load_image_index", side_effect=AssertionError("full scan")):
+                self.assertTrue(service.delete(saved.rel))
+                self.assertFalse(service.exists(saved.rel))
+        self.assertEqual(store.load_image_index(), {})
+        self.assertFalse(service.index_file.exists())
 
     def test_local_mode_saves_to_local_directory(self):
         stored = self.service().save(png_bytes(), "http://app.test")

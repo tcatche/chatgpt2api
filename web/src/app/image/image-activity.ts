@@ -8,6 +8,9 @@ export const ERROR_LABELS = {
   timeout: "生成超时",
   content_rejected: "内容审核未通过",
   reference_error: "参考图异常",
+  no_image_generated: "未生成图片",
+  image_fetch_failed: "图片获取失败",
+  upstream_failure: "上游服务异常",
   cancelled: "主动取消",
   unknown: "其他错误",
 } as const;
@@ -17,10 +20,15 @@ export type ErrorReason = keyof typeof ERROR_LABELS;
 export function retryReason(turn: ImageTurn, image: StoredImage): ErrorReason | null {
   if (!turn.prompt.trim() || turn.resultsDeleted || image.status !== "error" || image.removed || image.error === "图片已删除") return null;
   const code = image.errorCode;
-  if (code && Object.hasOwn(ERROR_LABELS, code)) return code as ErrorReason;
+  if (code && code !== "unknown" && Object.hasOwn(ERROR_LABELS, code)) return code as ErrorReason;
   // 请求在浏览器端失败时，任务没有进入服务端的分类流程。
-  if (/network error|failed to fetch|网络异常|网络错误/i.test(image.error ?? "")) return "network_error";
-  if (/timeout|超时/i.test(image.error ?? "")) return "timeout";
+  const message = image.error ?? "";
+  if (/内容政策|内容策略|内容违规|审核未通过|content[_ -]polic(?:y|ies)|rejected by upstream policy/i.test(message)) return "content_rejected";
+  if (/timeout|超时|timed? out/i.test(message)) return "timeout";
+  if (/图片\s*(?:URL|地址|链接)\s*解析失败|图片下载失败|下载图片失败|result could not be retrieved/i.test(message)) return "image_fetch_failed";
+  if (/未生成图片|未返回图片|仅返回文本|no image result found|without generating images/i.test(message)) return "no_image_generated";
+  if (/上游服务异常|internal server error|service unavailable|\b500\b/i.test(message)) return "upstream_failure";
+  if (/network error|failed to fetch|网络异常|网络错误/i.test(message)) return "network_error";
   return "unknown";
 }
 

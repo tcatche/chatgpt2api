@@ -42,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(
             f"Import completed into {store.path}: "
-            f"tasks={stats['tasks']}, conversations={stats['conversations']}, tags={stats['tags']}"
+            f"tasks={stats['tasks']}, conversations={stats['conversations']}, tags={stats['tags']}, index={stats['index']}"
         )
         return 0
 
@@ -51,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
         stats = store.export_to_json_dir(Path(args.output))
         print(
             f"Export completed to {Path(args.output)}: "
-            f"tasks={stats['tasks']}, conversations={stats['conversations']}, tags={stats['tags']}"
+            f"tasks={stats['tasks']}, conversations={stats['conversations']}, tags={stats['tags']}, index={stats['index']}"
         )
         return 0
 

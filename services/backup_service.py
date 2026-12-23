@@ -818,6 +818,7 @@ class BackupService:
                 include_tasks=include_tasks,
                 include_conversations=include_conversations,
                 include_tags=include_tags,
+                include_index=include_tasks or include_images,
             )
             if use_sqlite and (include_tasks or include_conversations or include_tags)
             else None
@@ -833,6 +834,7 @@ class BackupService:
                 "image_tasks": include_tasks,
                 "image_conversations": include_conversations,
                 "image_tags": include_tags,
+                "image_index": include_tasks or include_images,
                 "images": include_images,
             },
         }
@@ -856,7 +858,13 @@ class BackupService:
                     )
                 else:
                     self._add_file_to_archive(archive, DATA_DIR / "image_tasks.json", "data/image_tasks.json")
-                self._add_file_to_archive(archive, IMAGE_INDEX_FILE, "data/image_index.json")
+            if include_tasks or include_images:
+                if sqlite_snapshot is not None:
+                    self._add_bytes_to_archive(
+                        archive, "data/image_index.json", _json_bytes({"items": sqlite_snapshot["index"]}),
+                    )
+                else:
+                    self._add_file_to_archive(archive, IMAGE_INDEX_FILE, "data/image_index.json")
             if include_conversations:
                 if sqlite_snapshot is not None:
                     conversations_list = sqlite_snapshot["conversations"]

@@ -13,7 +13,7 @@ from typing import Any, Iterator
 from services.config import DATA_DIR, config
 from utils.log import logger
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 DEFAULT_DB_PATH = DATA_DIR / "image_store.db"
 
 
@@ -169,7 +169,7 @@ def _conversation_filename(owner_id: str, conversation_id: str) -> str:
 
 
 class ImageSQLiteStore:
-    """生图流水数据（任务 / 会话 / 标签）的轻量 SQLite 存储层。"""
+    """生图流水数据（任务 / 会话 / 标签 / 图片索引）的轻量 SQLite 存储层。"""
 
     def __init__(self, db_path: Path = DEFAULT_DB_PATH, *, create_if_missing: bool = True):
         self.path = Path(db_path)
@@ -273,6 +273,11 @@ class ImageSQLiteStore:
                 CREATE INDEX IF NOT EXISTS idx_conv_id
                     ON image_conversations (conversation_id);
 
+                CREATE TABLE IF NOT EXISTS image_index (
+                    rel          TEXT PRIMARY KEY NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS image_tags (
                     rel       TEXT PRIMARY KEY NOT NULL,
                     tags_json TEXT NOT NULL
@@ -280,7 +285,8 @@ class ImageSQLiteStore:
                 """
             )
             conn.execute(
-                "INSERT OR IGNORE INTO image_store_meta (key, value) VALUES ('schema_version', ?)",
+                "INSERT INTO image_store_meta (key, value) VALUES ('schema_version', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value='1' ",
                 (SCHEMA_VERSION,),
             )
             conn.commit()
@@ -298,7 +304,9 @@ class ImageSQLiteStore:
 
     def is_empty(self) -> bool:
         with self.connect_readonly() as conn:
-            for table in ("image_tasks", "image_conversations", "image_tags"):
+            for table in ("image_tasks", "image_conversations", "image_tags", "image_index"):
+                if table == "image_index" and not self._has_index(conn):
+                    continue
                 row = conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
                 if row is not None:
                     return False
@@ -307,7 +315,19 @@ class ImageSQLiteStore:
     def ensure_migrated_from_json(self, data_dir: Path = DATA_DIR, *, archive_sources: bool = True) -> dict[str, int] | None:
         """首次启用 SQLite 时从现有 JSON 文件原子导入；已完成则直接跳过。"""
         if self.get_meta("json_import_completed") == "1":
-            return None
+            # v1 数据库已有任务、会话、标签，单独升级索引，绝不重放旧的三份 JSON。
+            if self.get_meta("index_import_completed") == "1":
+                return None
+            source = data_dir / "image_index.json"
+            with self.connect(immediate=True) as conn:
+                if conn.execute("SELECT 1 FROM image_store_meta WHERE key='index_import_completed' AND value='1'").fetchone():
+                    return None
+                rows = self._read_index_json_strict(source) if source.is_file() else []
+                conn.executemany("INSERT OR IGNORE INTO image_index (rel, payload_json) VALUES (?, ?)", rows)
+                self._mark_index_imported(conn)
+            if archive_sources:
+                self._archive_index(source)
+            return {"index": len(rows)}
         stats = self.import_from_json_dir(data_dir, replace=False, mark_completed=True)
         if archive_sources:
             self._archive_json_sources(data_dir)
@@ -321,7 +341,7 @@ class ImageSQLiteStore:
         mark_completed: bool = True,
         require_source: bool = False,
     ) -> dict[str, int]:
-        """将目录中的 image_tasks / image_conversations / image_tags JSON 事务导入 SQLite。
+        """将目录中的 image_tasks / image_conversations / image_tags / image_index JSON 事务导入 SQLite。
 
         - replace=False 且库非空时拒绝覆盖（首次迁移表本应为空）。
         - replace=True 时仅覆盖源目录中实际存在的组件，缺失组件保持原样。
@@ -334,11 +354,13 @@ class ImageSQLiteStore:
         conv_legacy_file = source_dir / "image_conversations.json"
         conv_dir = source_dir / "image_conversations"
         tags_file = source_dir / "image_tags.json"
+        index_file = source_dir / "image_index.json"
+        has_index_source = index_file.is_file()
 
         has_tasks_source = tasks_file.is_file()
         has_conv_source = conv_legacy_file.is_file() or (conv_dir.is_dir() and any(conv_dir.glob("*.json")))
         has_tags_source = tags_file.is_file()
-        if require_source and not (has_tasks_source or has_conv_source or has_tags_source):
+        if require_source and not (has_tasks_source or has_conv_source or has_tags_source or has_index_source):
             raise ValueError(f"no recognizable image store JSON files found in: {source_dir}")
 
         tasks_rows: list[tuple[str, str, str, str, float, str]] = []
@@ -353,10 +375,11 @@ class ImageSQLiteStore:
         if has_tags_source:
             tag_rows = self._read_tags_json_strict(tags_file)
 
+        index_rows = self._read_index_json_strict(index_file) if has_index_source else []
         now_iso = _now_iso_utc()
         with self.connect(immediate=True) as conn:
             if not replace:
-                for table in ("image_tasks", "image_conversations", "image_tags"):
+                for table in ("image_tasks", "image_conversations", "image_tags", "image_index"):
                     if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:
                         raise RuntimeError("target SQLite database is not empty; pass replace=True to overwrite")
 
@@ -392,7 +415,14 @@ class ImageSQLiteStore:
                     tag_rows,
                 )
 
+            if has_index_source:
+                if replace:
+                    conn.execute("DELETE FROM image_index")
+                conn.executemany("INSERT INTO image_index (rel, payload_json) VALUES (?, ?)", index_rows)
+
             if mark_completed:
+                if has_index_source or not require_source:
+                    self._mark_index_imported(conn)
                 conn.execute(
                     "INSERT OR REPLACE INTO image_store_meta (key, value) VALUES ('json_import_completed', '1')"
                 )
@@ -405,10 +435,11 @@ class ImageSQLiteStore:
             "tasks": len(tasks_rows),
             "conversations": len(conv_rows),
             "tags": len(tag_rows),
+            "index": len(index_rows),
         }
 
     def export_to_json_dir(self, output_dir: Path) -> dict[str, int]:
-        """将 SQLite 中的三张表导出为标准 JSON 文件结构（默认拒绝非空目录，先写临时目录再发布）。"""
+        """将 SQLite 中的业务表导出为标准 JSON 文件结构（默认拒绝非空目录，先写临时目录再发布）。"""
         import shutil
         import tempfile
 
@@ -454,6 +485,11 @@ class ImageSQLiteStore:
                 json.dumps(tags_map, ensure_ascii=False, indent=2) + "\n",
                 encoding="utf-8",
             )
+            if "index" in snapshot:
+                (staging_dir / "image_index.json").write_text(
+                    json.dumps({"items": snapshot["index"]}, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
             if output_dir.exists():
                 output_dir.rmdir()
             staging_dir.replace(output_dir)
@@ -465,6 +501,7 @@ class ImageSQLiteStore:
             "tasks": len(tasks_list),
             "conversations": len(conversations),
             "tags": len(tags_map),
+            "index": len(snapshot.get("index", {})),
         }
 
     def export_snapshot(
@@ -473,12 +510,17 @@ class ImageSQLiteStore:
         include_tasks: bool = True,
         include_conversations: bool = True,
         include_tags: bool = True,
+        include_index: bool = True,
     ) -> dict[str, Any]:
-        """在同一只读事务中导出逻辑快照，保证三张表处于同一时间点。"""
+        """在同一只读事务中导出逻辑快照，保证业务表处于同一时间点。"""
         tasks: list[dict[str, Any]] = []
         conversations: list[dict[str, Any]] = []
         tags: dict[str, list[str]] = {}
+        snapshot: dict[str, Any] = {"tasks": tasks, "conversations": conversations, "tags": tags}
         with self.connect_readonly() as conn:
+            # 旧版库只读导出时不能生成空索引，否则覆盖恢复会误清空目标库。
+            if include_index and self._has_index(conn):
+                snapshot["index"] = self._index_snapshot(conn)
             if include_tasks:
                 rows = conn.execute(
                     "SELECT payload_json FROM image_tasks ORDER BY updated_at DESC"
@@ -501,11 +543,63 @@ class ImageSQLiteStore:
                     tag_list = json.loads(row["tags_json"])
                     if isinstance(tag_list, list) and tag_list:
                         tags[str(row["rel"])] = [str(t) for t in tag_list if str(t).strip()]
-        return {
-            "tasks": tasks,
-            "conversations": conversations,
-            "tags": tags,
-        }
+        return snapshot
+
+    @staticmethod
+    def _has_index(conn: sqlite3.Connection) -> bool:
+        return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='image_index'").fetchone() is not None
+
+    @staticmethod
+    def _mark_index_imported(conn: sqlite3.Connection) -> None:
+        conn.execute("INSERT OR REPLACE INTO image_store_meta (key, value) VALUES ('index_import_completed', '1')")
+
+    @staticmethod
+    def _read_index_json_strict(path: Path) -> list[tuple[str, str]]:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+        items = raw.get("items") if isinstance(raw, dict) else None
+        if not isinstance(items, dict):
+            raise ValueError(f"invalid image index: {path}")
+        rows = []
+        for rel, item in items.items():
+            if (not rel or "\\" in rel or ":" in rel or any(part in {"", ".", ".."} for part in rel.split("/"))
+                    or not isinstance(item, dict) or item.get("path", rel) != rel or item.get("rel", rel) != rel):
+                raise ValueError(f"invalid image index entry: {rel!r}")
+            rows.append((rel, json.dumps(item, ensure_ascii=False, separators=(",", ":"))))
+        return rows
+
+    @staticmethod
+    def _index_snapshot(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+        return {row["rel"]: json.loads(row["payload_json"])
+                for row in conn.execute("SELECT rel, payload_json FROM image_index")}
+
+    def load_image_index(self) -> dict[str, dict[str, Any]]:
+        with self.connect_readonly() as conn:
+            return self._index_snapshot(conn)
+
+    def get_index_item(self, rel: str) -> dict[str, Any]:
+        with self.connect_readonly() as conn:
+            row = conn.execute("SELECT payload_json FROM image_index WHERE rel=?", (rel,)).fetchone()
+            return json.loads(row["payload_json"]) if row else {}
+
+    def update_image_index(self, items: dict[str, dict[str, Any]], removed: set[str] | None = None) -> None:
+        if not items and not removed:
+            return
+        with self.connect(immediate=True) as conn:
+            if removed:
+                conn.executemany("DELETE FROM image_index WHERE rel=?", ((rel,) for rel in removed))
+            conn.executemany(
+                "INSERT OR REPLACE INTO image_index (rel, payload_json) VALUES (?, ?)",
+                ((rel, json.dumps(item, ensure_ascii=False, separators=(",", ":"))) for rel, item in items.items()),
+            )
+
+    @staticmethod
+    def _archive_index(source: Path) -> None:
+        target = source.with_suffix(".json.migrated")
+        if source.is_file() and not target.exists():
+            try:
+                source.replace(target)
+            except OSError as exc:
+                logger.warning({"event": "image_store_archive_failed", "path": str(source), "error": str(exc)})
 
     @staticmethod
     def _read_tasks_json_strict(path: Path) -> list[tuple[str, str, str, str, float, str]]:
@@ -606,6 +700,7 @@ class ImageSQLiteStore:
 
     @staticmethod
     def _archive_json_sources(data_dir: Path) -> None:
+        ImageSQLiteStore._archive_index(data_dir / "image_index.json")
         for source in (
             data_dir / "image_tasks.json",
             data_dir / "image_conversations.json",
@@ -1181,8 +1276,11 @@ class ImageSQLiteStore:
                 conn.executemany("INSERT INTO image_tags (rel, tags_json) VALUES (?, ?)", rows)
 
     def remove_tags(self, rel: str) -> None:
+        self.remove_tags_many({rel})
+
+    def remove_tags_many(self, paths: set[str]) -> None:
         with self.connect(immediate=True) as conn:
-            conn.execute("DELETE FROM image_tags WHERE rel = ?", (rel,))
+            conn.executemany("DELETE FROM image_tags WHERE rel = ?", ((rel,) for rel in paths))
 
     def delete_tag(self, tag: str) -> int:
         count = 0

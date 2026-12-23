@@ -464,7 +464,8 @@ class ConfigStore:
             return 10.0
 
     @property
-    def image_timeout_retry_secs(self) -> int:
+    def image_failure_cooldown_secs(self) -> int:
+        """旧版等待时长同时用于失败冷却，保留已有的冷却设置。"""
         try:
             return max(1, int(self.data.get("image_timeout_retry_secs", 30)))
         except (TypeError, ValueError):
@@ -626,27 +627,9 @@ class ConfigStore:
         return path
 
     def cleanup_old_images(self) -> int:
-        cutoff = time.time() - self.image_retention_days * 86400
-        removed = 0
-        images_root = self.images_dir
-        for path in images_root.rglob("*"):
-            if not path.is_file():
-                continue
-            try:
-                # 参考图/蒙版单独存放，不参与结果图的保留期清理
-                if path.relative_to(images_root).parts[:1] == ("inputs",):
-                    continue
-            except ValueError:
-                continue
-            if path.stat().st_mtime < cutoff:
-                path.unlink()
-                removed += 1
-        for path in sorted((p for p in self.images_dir.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
-            try:
-                path.rmdir()
-            except OSError:
-                pass
-        return removed
+        from services.image_service import cleanup_expired_images
+
+        return cleanup_expired_images(self.images_dir, time.time() - self.image_retention_days * 86400)
 
     @property
     def base_url(self) -> str:
@@ -671,7 +654,7 @@ class ConfigStore:
         data["image_poll_timeout_secs"] = self.image_poll_timeout_secs
         data["image_poll_interval_secs"] = self.image_poll_interval_secs
         data["image_poll_initial_wait_secs"] = self.image_poll_initial_wait_secs
-        data["image_timeout_retry_secs"] = self.image_timeout_retry_secs
+        data.pop("image_timeout_retry_secs", None)
         data["image_account_concurrency"] = self.image_account_concurrency
         data["image_max_concurrency"] = self.image_max_concurrency
         data["image_webp_output"] = self.image_webp_output

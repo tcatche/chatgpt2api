@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { Download, Ellipsis, ListChecks, LoaderCircle, RotateCcw, SlidersHorizontal, Square, Star } from "lucide-react";
+import { ChevronDown, Download, Ellipsis, ListChecks, LoaderCircle, RotateCcw, SlidersHorizontal, Square, Star } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -203,6 +203,8 @@ export const ConversationToolbar = memo(function ConversationToolbar({
   const [menuOpen, setMenuOpen] = useState(false);
   const [retryOpen, setRetryOpen] = useState(false);
   const [reasons, setReasons] = useState<ErrorReason[]>(defaultReasons);
+  const [showDetails, setShowDetails] = useState(false);
+  const [selectedDetails, setSelectedDetails] = useState<Set<string>>(new Set());
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchSelection, setBatchSelection] = useState<string[]>([]);
   const [batchQuery, setBatchQuery] = useState("");
@@ -282,8 +284,9 @@ export const ConversationToolbar = memo(function ConversationToolbar({
     };
   }, [conversation, favoriteUrls]);
 
-  const failureGroups = useMemo(() => {
+  const { failureGroups, details } = useMemo(() => {
     const groups = new Map<ErrorReason, string[]>();
+    const details = new Map<string, string[]>();
     for (const turn of conversation?.turns ?? []) {
       for (const image of turn.images) {
         const reason = retryReason(turn, image);
@@ -291,11 +294,24 @@ export const ConversationToolbar = memo(function ConversationToolbar({
         const ids = groups.get(reason) ?? [];
         ids.push(image.id);
         groups.set(reason, ids);
+        if (reason === "unknown") {
+          const message = image.error?.trim() || "未提供错误信息";
+          const group = details.get(message) ?? [];
+          group.push(image.id);
+          details.set(message, group);
+        }
       }
     }
-    return groups;
+    return { failureGroups: groups, details };
   }, [conversation]);
+
   const selectedFailures = new Set(reasons.flatMap((reason) => failureGroups.get(reason) ?? []));
+  let selectedDetailCount = 0;
+  for (const [message, ids] of details) {
+    if (!selectedDetails.has(message)) continue;
+    selectedDetailCount += ids.length;
+    ids.forEach((id) => selectedFailures.add(id));
+  }
 
   if (!conversation) {
     return null;
@@ -458,6 +474,8 @@ export const ConversationToolbar = memo(function ConversationToolbar({
             onClick={() => {
               setMenuOpen(false);
               setReasons(defaultReasons);
+              setSelectedDetails(new Set());
+              setShowDetails(false);
               setRetryOpen(true);
             }}
             className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-stone-100 disabled:opacity-45 disabled:hover:bg-transparent"
@@ -545,10 +563,58 @@ export const ConversationToolbar = memo(function ConversationToolbar({
           <DialogHeader>
             <DialogTitle>按失败原因重试</DialogTitle>
           </DialogHeader>
-          <div className="max-h-[48dvh] space-y-1 overflow-y-auto">
+          <div className="max-h-[48dvh] min-w-0 space-y-1 overflow-y-auto">
             {(Object.keys(ERROR_LABELS) as ErrorReason[]).map((reason) => {
               const count = failureGroups.get(reason)?.length;
               if (!count) return null;
+              if (reason === "unknown") {
+                return (
+                  <div key={reason} className="min-w-0">
+                    <div className="flex items-center gap-2 rounded-lg px-2 hover:bg-stone-100 dark:hover:bg-white/5">
+                      <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 py-2 text-sm">
+                        <Checkbox
+                          checked={selectedDetailCount === count ? true : selectedDetailCount ? "indeterminate" : false}
+                          className="data-[state=indeterminate]:border-stone-600 data-[state=indeterminate]:bg-stone-600"
+                          onCheckedChange={(checked) => setSelectedDetails(new Set(checked ? details.keys() : []))}
+                        />
+                        {ERROR_LABELS.unknown}
+                        <span className="ml-auto text-xs text-stone-500 tabular-nums">
+                          {selectedDetailCount ? selectedDetailCount + " / " : ""}{count} 张
+                        </span>
+                      </label>
+                      <button
+                        type="button"
+                        aria-expanded={showDetails}
+                        className="inline-flex items-center gap-1 py-2 text-xs text-stone-600 dark:text-stone-300"
+                        onClick={() => setShowDetails((open) => !open)}
+                      >
+                        {showDetails ? "收起" : "明细"}
+                        <ChevronDown className={cn("size-3.5 transition-transform", showDetails && "rotate-180")} />
+                      </button>
+                    </div>
+                    {showDetails && (
+                      <div className="ml-4 space-y-1 border-l border-stone-200 pl-2">
+                        {Array.from(details, ([message, ids]) => (
+                          <label key={message} title={message} className="flex cursor-pointer items-start gap-2 rounded-lg px-2 py-2 text-xs leading-5 hover:bg-stone-100 dark:hover:bg-white/5">
+                            <Checkbox
+                              className="mt-0.5"
+                              checked={selectedDetails.has(message)}
+                              onCheckedChange={(checked) => setSelectedDetails((prev) => {
+                                const next = new Set(prev);
+                                if (checked) next.add(message);
+                                else next.delete(message);
+                                return next;
+                              })}
+                            />
+                            <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">{message}</span>
+                            <span className="shrink-0 text-stone-500 tabular-nums">{ids.length} 张</span>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
               return (
                 <label key={reason} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-sm hover:bg-stone-100 dark:hover:bg-white/5">
                   <Checkbox

@@ -40,7 +40,6 @@ type ImageResultsProps = {
   onReuseTurnConfig: (conversationId: string, turnId: string) => void | Promise<void>;
   onRegenerateTurn: (conversationId: string, turnId: string) => void | Promise<void>;
   onRetryImage: (conversationId: string, turnId: string, imageId: string) => void | Promise<void>;
-  onTimeoutRetryContinue: (taskId: string) => void | Promise<void>;
   onDismissErrors: (conversationId: string, turnId: string) => void | Promise<void>;
   favoriteUrls: Record<string, boolean>;
   onToggleFavorite: (url: string) => void | Promise<void>;
@@ -198,7 +197,6 @@ type ImageTurnCardProps = {
   onReuseTurnConfig: (conversationId: string, turnId: string) => void | Promise<void>;
   onRegenerateTurn: (conversationId: string, turnId: string) => void | Promise<void>;
   onRetryImage: (conversationId: string, turnId: string, imageId: string) => void | Promise<void>;
-  onTimeoutRetryContinue: (taskId: string) => void | Promise<void>;
   onDismissErrors: (conversationId: string, turnId: string) => void | Promise<void>;
   onToggleFavorite: (url: string) => void | Promise<void>;
   onUpdateImageDimensions: (id: string, width: number, height: number) => void;
@@ -217,7 +215,6 @@ const ImageTurnCard = memo(function ImageTurnCard({
   onReuseTurnConfig,
   onRegenerateTurn,
   onRetryImage,
-  onTimeoutRetryContinue,
   onDismissErrors,
   onToggleFavorite,
   onUpdateImageDimensions,
@@ -404,7 +401,6 @@ const ImageTurnCard = memo(function ImageTurnCard({
                 }
 
                 if (image.status === "error") {
-                  const isTimeoutError = image.error?.includes("超时") && image.taskId;
                   const isRemoved = Boolean(image.removed);
                   return (
                     <div key={image.id} className="overflow-hidden rounded-2xl bg-white ring-1 ring-stone-200/70">
@@ -422,17 +418,12 @@ const ImageTurnCard = memo(function ImageTurnCard({
                           )}
                         >
                           <p className="font-medium">图片 {index + 1}/{turn.images.length}</p>
-                          <span className="line-clamp-2 sm:line-clamp-none">{image.error || "生成失败"}</span>
+                          <span className="line-clamp-2 sm:line-clamp-none" title={image.error}>
+                            {image.errorCode === "timeout" || (!image.errorCode && image.error?.includes("超时"))
+                              ? "生成超时，重新生成可能再次消耗额度"
+                              : image.error || "生成失败"}
+                          </span>
                           <div className="flex items-center gap-2">
-                            {isTimeoutError && (
-                              <button
-                                type="button"
-                                onClick={() => void onTimeoutRetryContinue(image.taskId!)}
-                                className="rounded-full bg-emerald-100 px-2 py-1 text-[10px] font-medium text-emerald-600 shadow-sm transition hover:bg-emerald-200 sm:px-3 sm:text-xs"
-                              >
-                                继续等待
-                              </button>
-                            )}
                             <button
                               type="button"
                               onClick={() => void onRetryImage(conversationId, turn.id, image.id)}
@@ -573,7 +564,6 @@ export const ImageResults = memo(function ImageResults({
   onReuseTurnConfig,
   onRegenerateTurn,
   onRetryImage,
-  onTimeoutRetryContinue,
   onDismissErrors,
   favoriteUrls,
   onToggleFavorite,
@@ -656,7 +646,6 @@ export const ImageResults = memo(function ImageResults({
           onReuseTurnConfig={onReuseTurnConfig}
           onRegenerateTurn={onRegenerateTurn}
           onRetryImage={onRetryImage}
-          onTimeoutRetryContinue={onTimeoutRetryContinue}
           onDismissErrors={onDismissErrors}
           onToggleFavorite={onToggleFavorite}
           onUpdateImageDimensions={updateImageDimensions}

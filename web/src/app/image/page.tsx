@@ -27,7 +27,6 @@ import {
   fetchImageModelCatalog,
   fetchImageTasks,
   lookupImageTags,
-  resumeImagePoll,
   setImageFavorite,
   submitImageTaskBatch,
   uploadImageInput,
@@ -582,8 +581,6 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
   const isRestoringScrollRef = useRef(false);
   const scrollRestoreGenerationRef = useRef(0);
 
-  const config = useSettingsStore((state) => state.config);
-  const imageTimeoutRetrySecs = Number(config?.image_timeout_retry_secs || 30);
 
   const [imagePrompt, setImagePrompt] = useState("");
   const [imageCount, setImageCount] = useState("3");
@@ -2370,53 +2367,6 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     [runConversationQueue],
   );
 
-  const handleTimeoutRetryContinue = useCallback(
-    async (taskId: string) => {
-      let holder: { conversationId: string } | null = null;
-      for (const [id, conversation] of hydratedConversationsRef.current) {
-        if (conversation.turns.some((turn) => turn.images.some((image) => image.taskId === taskId))) {
-          holder = { conversationId: id };
-          break;
-        }
-      }
-      if (!holder) {
-        toast.error("未找到对应的生成任务");
-        return;
-      }
-      const { conversationId } = holder;
-      try {
-        await resumeImagePoll(taskId, imageTimeoutRetrySecs);
-        await updateConversation(conversationId, (current) => {
-          const conversation = current ?? hydratedConversationsRef.current.get(conversationId) ?? null;
-          if (!conversation) return current!;
-          return {
-            ...conversation,
-            updatedAt: new Date().toISOString(),
-            turns: conversation.turns.map((turn) => {
-              if (!turn.images.some((image) => !image.removed && image.taskId === taskId)) {
-                return turn;
-              }
-              const images = turn.images.map((image) =>
-                !image.removed && image.taskId === taskId
-                  ? { ...image, batchId: taskId, status: "loading" as const, error: undefined, errorCode: undefined, taskStatus: "running" as const, startTime: image.startTime || Date.now() }
-                  : image,
-              );
-              const derived = deriveTurnStatus({ ...turn, images });
-              return { ...turn, ...derived, images };
-            }),
-          };
-        });
-        // 续等后把该任务重新纳入全局轮询
-        void runConversationQueue(conversationId);
-        toast.info(`已继续等待 ${imageTimeoutRetrySecs} 秒`);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "续轮询失败";
-        toast.error(msg);
-      }
-    },
-    [runConversationQueue, imageTimeoutRetrySecs, updateConversation],
-  );
-
   const handleDismissErrors = useCallback(
     async (conversationId: string, turnId: string) => {
       await updateConversation(conversationId, (current) => {
@@ -2764,7 +2714,6 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
                   onReuseTurnConfig={handleReuseTurnConfig}
                   onRegenerateTurn={handleRegenerateTurn}
                   onRetryImage={handleRetryImage}
-                  onTimeoutRetryContinue={handleTimeoutRetryContinue}
                   onDismissErrors={handleDismissErrors}
                   favoriteUrls={favoriteUrls}
                   onToggleFavorite={handleToggleFavorite}

@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from PIL import Image, ImageOps
 
 from services.config import DATA_DIR, config
+from services.image_sqlite_store import ImageSQLiteStore, get_image_sqlite_store, is_sqlite_image_store
 
 IMAGE_INDEX_FILE = DATA_DIR / "image_index.json"
 IMAGE_INDEX_LOCK = Lock()
@@ -186,7 +187,8 @@ class WebDAVClient:
 
 
 class ImageStorageService:
-    def __init__(self, index_file: Path = IMAGE_INDEX_FILE):
+    def __init__(self, index_file: Path = IMAGE_INDEX_FILE, *, sqlite_store: ImageSQLiteStore | None = None):
+        self._sqlite = sqlite_store
         self.index_file = index_file
         self._index_lock = IMAGE_INDEX_LOCK
 
@@ -197,6 +199,8 @@ class ImageStorageService:
         return _clean(self.settings().get("mode")) or "local"
 
     def _load_index(self) -> dict[str, dict[str, object]]:
+        if self._sqlite is not None:
+            return self._sqlite.load_image_index()
         raw = _read_json_object(self.index_file)
         items = raw.get("items")
         if not isinstance(items, dict):
@@ -207,8 +211,52 @@ class ImageStorageService:
         items = self._load_index()
         return {rel: item for rel, item in items.items() if _is_image_rel(rel)}
 
-    def _save_index(self, items: dict[str, dict[str, object]]) -> None:
+    def _get_index_item(self, rel: str) -> dict[str, object]:
+        if self._sqlite is not None:
+            return self._sqlite.get_index_item(rel)
+        return self._load_clean_index().get(rel, {})
+
+    def _update_index(self, items: dict[str, dict[str, object]], removed: set[str] | None = None) -> None:
+        if self._sqlite is not None:
+            self._sqlite.update_image_index(items, removed)
+            return
+        current = self._load_clean_index()
+        for rel in removed or ():
+            current.pop(rel, None)
+        current.update(items)
+        self._save_index(current)
+
+    def _save_index(
+        self, items: dict[str, dict[str, object]], previous: dict[str, dict[str, object]] | None = None,
+    ) -> None:
+        if self._sqlite is not None:
+            # 扫盘只写实际变化的行，不覆盖其他进程刚新增的图片。
+            if previous is None:
+                previous = self._load_index()
+            changed = {rel: item for rel, item in items.items() if previous.get(rel) != item}
+            self._sqlite.update_image_index(changed, previous.keys() - items.keys())
+            return
         _write_json_object(self.index_file, {"items": items})
+
+    def forget_local_files(self, paths: list[str]) -> set[str]:
+        """清理本地文件后同步索引，保留仍有 WebDAV 副本的记录。"""
+        if not paths:
+            return set()
+        with self._index_lock:
+            items = self._load_clean_index()
+            previous = items.copy()
+            removed = set()
+            for rel in paths:
+                if _local_image_path(rel).is_file():
+                    continue
+                item = items.get(rel, {})
+                if item.get("webdav"):
+                    items[rel] = {**item, "storage": "webdav", "local": False}
+                else:
+                    items.pop(rel, None)
+                    removed.add(rel)
+            self._save_index(items, previous)
+            return removed
 
     def _public_url(self, rel: str, base_url: str | None = None) -> str:
         settings = self.settings()
@@ -277,9 +325,7 @@ class ImageStorageService:
         if dimensions:
             item["width"], item["height"] = dimensions
         with self._index_lock:
-            items = self._load_clean_index()
-            items[rel] = item
-            self._save_index(items)
+            self._update_index({rel: item})
         return StoredImage(rel=rel, url=self._public_url(rel, base_url), storage=str(item["storage"]), size=len(image_data))
 
     def save_input(
@@ -305,7 +351,7 @@ class ImageStorageService:
         path = _local_image_path(safe_rel)
         if path.is_file():
             return path.read_bytes()
-        item = self._load_clean_index().get(safe_rel, {})
+        item = self._get_index_item(safe_rel)
         if item.get("webdav"):
             return WebDAVClient(self.settings()).get(safe_rel)
         raise HTTPException(status_code=404, detail="image not found")
@@ -316,7 +362,7 @@ class ImageStorageService:
             return False
         if _local_image_path(safe_rel).is_file():
             return True
-        item = self._load_clean_index().get(safe_rel, {})
+        item = self._get_index_item(safe_rel)
         return bool(item.get("webdav"))
 
     def has_local(self, rel: str) -> bool:
@@ -326,6 +372,7 @@ class ImageStorageService:
     def list_items(self, base_url: str, start_date: str = "", end_date: str = "") -> list[dict[str, object]]:
         with self._index_lock:
             indexed = self._load_clean_index()
+            previous = indexed.copy() if self._sqlite is not None else None
             root = config.images_dir
             changed = False
             for path in root.rglob("*"):
@@ -391,7 +438,7 @@ class ImageStorageService:
                     "url": self._public_url(rel, base_url),
                 })
             if changed:
-                self._save_index(indexed)
+                self._save_index(indexed, previous)
         items.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
         return items
 
@@ -432,6 +479,7 @@ class ImageStorageService:
         """
         with self._index_lock:
             indexed = self._load_clean_index()
+            previous = indexed.copy() if self._sqlite is not None else None
             root = config.images_dir
             added = 0
             changed = False
@@ -477,7 +525,7 @@ class ImageStorageService:
                     indexed[rel] = {**indexed[rel], "local": local, "storage": storage}
                     changed = True
             if changed:
-                self._save_index(indexed)
+                self._save_index(indexed, previous)
             return added
 
     def delete(self, rel: str) -> bool:
@@ -488,17 +536,15 @@ class ImageStorageService:
             path.unlink()
             removed = True
         with self._index_lock:
-            items = self._load_clean_index()
-            item = items.get(safe_rel, {})
+            item = self._get_index_item(safe_rel)
             if item.get("webdav"):
                 try:
                     removed = WebDAVClient(self.settings()).delete(safe_rel) or removed
                 except ImageStorageError:
                     if not removed:
                         raise
-            if safe_rel in items:
-                items.pop(safe_rel, None)
-                self._save_index(items)
+            if item:
+                self._update_index({}, {safe_rel})
         return removed
 
     def sync_all(self) -> dict[str, int]:
@@ -510,6 +556,7 @@ class ImageStorageService:
         failed = 0
         with self._index_lock:
             items = self._load_clean_index()
+            previous = items.copy() if self._sqlite is not None else None
             client = WebDAVClient(settings)
             for path in sorted(config.images_dir.rglob("*")):
                 if not path.is_file() or not _is_image_rel(path.name):
@@ -540,11 +587,19 @@ class ImageStorageService:
                     uploaded += 1
                 except Exception:
                     failed += 1
-            self._save_index(items)
+            self._save_index(items, previous)
         return {"uploaded": uploaded, "skipped": skipped, "failed": failed}
 
     def test_webdav(self) -> dict[str, object]:
         return WebDAVClient(self.settings()).test()
 
 
-image_storage_service = ImageStorageService()
+def _create_default_storage_service() -> ImageStorageService:
+    if not is_sqlite_image_store():
+        return ImageStorageService()
+    store = get_image_sqlite_store()
+    store.ensure_migrated_from_json(DATA_DIR)
+    return ImageStorageService(sqlite_store=store)
+
+
+image_storage_service = _create_default_storage_service()

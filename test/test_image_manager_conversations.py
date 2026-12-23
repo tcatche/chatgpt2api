@@ -86,6 +86,21 @@ class ImageFilenameTests(unittest.TestCase):
 
 
 class ImageConversationRefTests(unittest.TestCase):
+    def test_unknown_error_reclassified_on_read_without_overwriting_specific_codes(self):
+        for sqlite in (False, True):
+            with self.subTest(sqlite=sqlite), tempfile.TemporaryDirectory() as tmp:
+                db = ImageSQLiteStore(Path(tmp) / "images.db") if sqlite else None
+                service = ImageConversationService(Path(tmp) / "history.json", sqlite_store=db)
+                item = conversation("c1", "失败", "2026-10-13T01:00:00Z", [])
+                item["turns"][0]["images"] = [
+                    {"id": "a", "status": "error", "error": "可能违反了我们的内容政策", "errorCode": "unknown"},
+                    {"id": "b", "status": "error", "error": "图片下载失败", "errorCode": "timeout"},
+                    {"id": "c", "status": "error", "error": "未知的细节", "errorCode": "unknown"},
+                ]
+                service.save_conversations(OWNER, [item])
+                images = service.get_conversation(OWNER, "c1")["turns"][0]["images"]
+                self.assertEqual([image["errorCode"] for image in images], ["content_rejected", "timeout", "unknown"])
+
     def test_sources_and_reference_filter_for_both_stores(self):
         rel = "2026/10/13/a.png"
         uploaded = "inputs/2026/10/13/other.png"
@@ -189,6 +204,41 @@ class ImageListConversationTests(unittest.TestCase):
         self.remove_tags_patcher = mock.patch("services.image_service.remove_tags")
         self.remove_tags_patcher.start()
         self.addCleanup(self.remove_tags_patcher.stop)
+
+    def test_disk_and_retention_cleanup_protect_shared_inputs_and_references(self):
+        service = ImageConversationService(self.data_dir / "history.json")
+        first = conversation("first", "原图", "2026-10-13T00:00:00Z", ["shared.png", "free.png", "ref.png"])
+        second = conversation("second", "引用", "2026-10-13T01:00:00Z", ["shared.png"])
+        second["turns"][0]["referenceImages"] = [{"url": "/images/2026/10/13/ref.png"}]
+        second["turns"][0]["maskImages"] = [{"url": "/images/2026/10/13/mask.png"}]
+        service.save_conversations(OWNER, [first, second])
+        folder = self.images_dir / "2026/10/13"
+        folder.mkdir(parents=True)
+        protected = [folder / name for name in ("shared.png", "ref.png", "mask.png", "note.txt")]
+        protected.append(self.images_dir / "inputs/original.png")
+        protected[-1].parent.mkdir()
+        for path in [*protected, folder / "free.png"]:
+            path.write_bytes(b"data")
+        with (
+            mock.patch.object(image_service, "image_conversation_service", service),
+            mock.patch.object(image_service, "image_storage_service") as storage,
+            mock.patch.object(image_service.shutil, "disk_usage", return_value=mock.Mock(free=0)),
+            mock.patch.object(image_service, "remove_tags_many") as remove_many,
+        ):
+            storage.forget_local_files.side_effect = set
+            self.assertEqual(image_service.delete_to_target(10, dry_run=True)["removed"], 1)
+            storage.forget_local_files.assert_not_called()
+            self.assertTrue((folder / "free.png").exists())
+            self.assertEqual(image_service.delete_to_target(10)["removed"], 1)
+            self.assertFalse((folder / "free.png").exists())
+            storage.forget_local_files.assert_called_once_with(["2026/10/13/free.png"])
+            (folder / "expired.png").write_bytes(b"data")
+            self.assertEqual(image_service.cleanup_expired_images(self.images_dir, float("inf")), 1)
+            self.assertFalse((folder / "expired.png").exists())
+            self.assertTrue(all(path.exists() for path in protected))
+            self.assertEqual(remove_many.call_args_list, [
+                mock.call({"2026/10/13/free.png"}), mock.call({"2026/10/13/expired.png"}),
+            ])
 
     def use(
         self,

@@ -16,7 +16,7 @@ from PIL import Image, ImageOps
 from services.config import config
 from services.image_conversation_service import image_conversation_service
 from services.image_storage_service import IMAGE_EXTENSIONS, image_storage_service
-from services.image_tags_service import load_tags, remove_tags
+from services.image_tags_service import load_tags, remove_tags, remove_tags_many
 from utils.log import logger
 
 THUMBNAIL_SIZE = (480, 480)
@@ -541,6 +541,45 @@ def compress_images(quality: int = 60) -> dict:
     return {"compressed": count, "saved_bytes": saved, "saved_mb": saved // (1024 * 1024)}
 
 
+def _cleanup_candidates(root: Path):
+    protected = image_conversation_service.cleanup_protected_paths()
+    for path in root.rglob("*"):
+        rel = path.relative_to(root)
+        if rel.parts[0] == "inputs" or rel.as_posix() in protected or path.suffix.lower() not in IMAGE_EXTENSIONS:
+            continue
+        if path.is_file() and not path.is_symlink():
+            yield path
+
+
+def _finish_local_cleanup(root: Path, deleted: list[str]) -> None:
+    if not deleted:
+        return
+    removed = image_storage_service.forget_local_files(deleted)
+    if removed:
+        image_conversation_service.mark_images_removed(sorted(removed))
+        remove_tags_many(removed)
+        for rel in removed:
+            for thumbnail in (_thumbnail_path(rel), *_legacy_thumbnail_paths(rel)):
+                thumbnail.unlink(missing_ok=True)
+    _cleanup_empty_dirs(root)
+    _cleanup_empty_dirs(config.image_thumbnails_dir)
+
+
+def cleanup_expired_images(root: Path, cutoff: float) -> int:
+    deleted: list[str] = []
+    try:
+        for path in _cleanup_candidates(root):
+            try:
+                if path.stat().st_mtime < cutoff:
+                    path.unlink()
+                    deleted.append(path.relative_to(root).as_posix())
+            except FileNotFoundError:
+                continue
+    finally:
+        _finish_local_cleanup(root, deleted)
+    return len(deleted)
+
+
 def delete_to_target(target_free_mb: int, dry_run: bool = False) -> dict:
     """删除最旧的图片直到剩余空间达到 target_free_mb"""
     import shutil
@@ -549,29 +588,26 @@ def delete_to_target(target_free_mb: int, dry_run: bool = False) -> dict:
     if current_free >= target_free_mb and not dry_run:
         return {"removed": 0, "current_free_mb": current_free, "target_free_mb": target_free_mb, "done": True}
 
-    files = sorted(
-        (p for p in config.images_dir.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS),
-        key=lambda p: p.stat().st_mtime,
-    )
+    root = config.images_dir
+    files = sorted(_cleanup_candidates(root), key=lambda path: path.stat().st_mtime)
     removed = 0
     freed = 0
-    for p in files:
-        if current_free + freed // (1024 * 1024) >= target_free_mb:
-            break
-        size = p.stat().st_size
-        if not dry_run:
-            rel = p.relative_to(config.images_dir).as_posix()
-            for tp in (_thumbnail_path(rel), *_legacy_thumbnail_paths(rel)):
-                if tp.is_file():
-                    tp.unlink()
-            remove_tags(rel)
-            p.unlink()
-        freed += size
-        removed += 1
-
-    if not dry_run:
-        _cleanup_empty_dirs(config.images_dir)
-        _cleanup_empty_dirs(config.image_thumbnails_dir)
+    deleted: list[str] = []
+    try:
+        for path in files:
+            if current_free + freed // (1024 * 1024) >= target_free_mb:
+                break
+            try:
+                size = path.stat().st_size
+                if not dry_run:
+                    path.unlink()
+                    deleted.append(path.relative_to(root).as_posix())
+            except FileNotFoundError:
+                continue
+            freed += size
+            removed += 1
+    finally:
+        _finish_local_cleanup(root, deleted)
 
     return {
         "removed": removed,

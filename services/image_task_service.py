@@ -113,7 +113,7 @@ def _public_task(task: dict[str, Any]) -> dict[str, Any]:
         item["usage"] = task.get("usage")
     if task.get("error"):
         item["error"] = task.get("error")
-        item["error_code"] = task.get("error_code") or image_error_code(item["error"])
+        item["error_code"] = image_error_code(item["error"], task.get("error_code"))
     if task.get("progress"):
         item["progress"] = task.get("progress")
     if task.get("duration_ms") is not None:
@@ -628,6 +628,7 @@ class ImageTaskService:
                 if self._task_is_cancelled(key):
                     return
                 self._update_task(key, status=TASK_STATUS_ERROR, error=error_message, data=[],
+                                  error_code=getattr(exc, "code", None),
                                   duration_ms=duration_ms,
                                   **({"conversation_id": conversation_id} if conversation_id else {}))
             self._log_call(
@@ -688,7 +689,7 @@ class ImageTaskService:
             if task is None:
                 return
             if "error" in updates:
-                updates["error_code"] = image_error_code(updates["error"]) if updates["error"] else ""
+                updates["error_code"] = image_error_code(updates["error"], updates.get("error_code")) if updates["error"] else ""
             next_task = {
                 **task,
                 **updates,
@@ -754,7 +755,7 @@ class ImageTaskService:
             error = _clean(item.get("error"))
             if error:
                 task["error"] = error
-                task["error_code"] = _clean(item.get("error_code")) or image_error_code(error)
+                task["error_code"] = image_error_code(error, item.get("error_code"))
             conversation_id = _clean(item.get("conversation_id"))
             if conversation_id:
                 task["conversation_id"] = conversation_id
@@ -811,144 +812,6 @@ class ImageTaskService:
         for key in removed_keys:
             self._tasks.pop(key, None)
         return bool(removed_keys)
-
-    def resume_poll(
-        self,
-        identity: dict[str, object],
-        task_id: str,
-        extra_timeout_secs: float = 30.0,
-    ) -> dict[str, Any]:
-        """恢复对已超时任务的轮询，额外等待 extra_timeout_secs 秒。"""
-        owner = _owner_id(identity)
-        cleaned_task_id = _clean(task_id)
-        key = _task_key(owner, cleaned_task_id)
-        with self._lock:
-            task = self._tasks.get(key)
-            from_db = False
-            if task is None and self._sqlite is not None:
-                task = self._sqlite.get_task(owner, cleaned_task_id)
-                from_db = True
-            if task is None:
-                raise ValueError("task not found")
-            if task.get("status") != TASK_STATUS_ERROR:
-                raise ValueError("task is not in error state")
-            error_msg = _clean(task.get("error"))
-            if "超时" not in error_msg:
-                raise ValueError("task error is not a timeout error")
-            conversation_id = _clean(task.get("conversation_id"))
-            if not conversation_id:
-                raise ValueError("task has no conversation_id")
-            mode = task.get("mode", "generate")
-            model = task.get("model", config.default_image_model)
-            # 全部校验通过后再切换 running 并写入活跃表，SQLite 同步落盘避免被过期清理或重启丢失状态
-            next_task = {
-                **task,
-                "status": TASK_STATUS_RUNNING,
-                "error": "",
-                "error_code": "",
-                "cancelled": False,
-                "updated_at": _now_iso(),
-                "updated_ts": time.time(),
-            }
-            if self._sqlite is not None:
-                self._sqlite.upsert_task(next_task)
-                self._tasks[key] = next_task
-            else:
-                task.update(next_task)
-                if from_db:
-                    self._tasks[key] = task
-            public_snapshot = _public_task(next_task)
-
-        # 启动新线程继续轮询
-        thread = threading.Thread(
-            target=self._run_resume_poll,
-            args=(key, conversation_id, extra_timeout_secs, dict(identity), mode, model),
-            name=f"image-resume-{cleaned_task_id[:16]}",
-            daemon=True,
-        )
-        thread.start()
-        return public_snapshot
-
-    def _run_resume_poll(
-        self,
-        key: str,
-        conversation_id: str,
-        extra_timeout_secs: float,
-        identity: dict[str, object],
-        mode: str,
-        model: str,
-    ) -> None:
-        """后台线程：继续轮询已有 conversation_id 的图片结果。"""
-        started = time.time()
-        backend = None
-        try:
-            from services.openai_backend_api import OpenAIBackendAPI
-            from services.protocol.conversation import format_image_result
-
-            backend = OpenAIBackendAPI(proxy_url=config.proxy_url or None)
-            file_ids, sediment_ids = backend._poll_image_results(
-                conversation_id,
-                extra_timeout_secs,
-            )
-            if not file_ids and not sediment_ids:
-                raise RuntimeError(
-                    f"继续等待 {extra_timeout_secs} 秒后仍未找到图片结果。"
-                )
-
-            image_urls = backend.resolve_conversation_image_urls(
-                conversation_id, file_ids, sediment_ids, poll=False,
-            )
-            if not image_urls:
-                raise RuntimeError("图片 URL 解析失败")
-
-            image_items = [
-                {"b64_json": __import__("base64").b64encode(image_data).decode("ascii")}
-                for image_data in backend.download_image_bytes(image_urls)
-            ]
-            # 获取 task 的原始 prompt（从 _public_task 的 mode 判断）
-            with self._lock:
-                task = self._tasks.get(key)
-                quality = _clean(task.get("quality"), "auto") if task else "auto"
-                size = _clean(task.get("size")) if task else None
-            data = format_image_result(
-                image_items,
-                "",  # prompt 已不重要，结果已经拿到了
-                "b64_json",
-                "",
-                int(time.time()),
-            )["data"]
-            with self._lock:
-                if self._task_is_cancelled(key):
-                    return
-                self._update_task(key, status=TASK_STATUS_SUCCESS, data=data, error="", duration_ms=int((time.time() - started) * 1000))
-            self._log_call(
-                identity,
-                mode,
-                model,
-                started,
-                "调用完成（续轮询）",
-                status="success",
-                urls=_collect_image_urls(data),
-            )
-        except Exception as exc:
-            error_message = str(exc) or "resume poll failed"
-            duration_ms = int((time.time() - started) * 1000)
-            with self._lock:
-                if self._task_is_cancelled(key):
-                    return
-                self._update_task(key, status=TASK_STATUS_ERROR, error=error_message, data=[], duration_ms=duration_ms)
-            self._log_call(
-                identity,
-                mode,
-                model,
-                started,
-                "调用失败（续轮询）",
-                status="failed",
-                error=error_message,
-            )
-        finally:
-            if backend is not None:
-                backend.close()
 
 
 def _create_default_task_service() -> ImageTaskService:

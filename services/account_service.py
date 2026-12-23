@@ -253,6 +253,10 @@ class AccountService:
         normalized["success"] = int(normalized.get("success") or 0)
         normalized["fail"] = int(normalized.get("fail") or 0)
         normalized["invalid_count"] = int(normalized.get("invalid_count") or 0)
+        abnormal_count = max(0, int(normalized.get("abnormal_count") or 0))
+        if normalized["status"] == "异常" and abnormal_count == 0:
+            abnormal_count = 1
+        normalized["abnormal_count"] = abnormal_count
         normalized["last_used_at"] = normalized.get("last_used_at")
         normalized["last_invalid_at"] = normalized.get("last_invalid_at") or None
         normalized["last_refresh_error"] = normalized.get("last_refresh_error") or None
@@ -1227,11 +1231,14 @@ class AccountService:
                         # 存在多条同邮箱旧记录时合并保留非空凭据，并以最近创建的记录为主
                         matched_records.sort(key=lambda item: str(item.get("created_at") or ""))
                         merged_base: dict[str, Any] = {}
+                        total_abnormal_count = 0
                         for record in matched_records:
+                            total_abnormal_count += max(0, int(record.get("abnormal_count") or 0))
                             for key, val in record.items():
                                 if key in ("email", "password", "totp_secret", "proxy") and not str(val or "").strip():
                                     continue
                                 merged_base[key] = val
+                        merged_base["abnormal_count"] = total_abnormal_count
                         current = merged_base
                         for old_token in matched_tokens:
                             self._token_aliases[old_token] = access_token
@@ -1309,7 +1316,10 @@ class AccountService:
             current = self._accounts.get(access_token)
             if current is None:
                 return None
-            account = self._normalize_account({**current, **updates, "access_token": access_token})
+            next_payload = {**current, **updates, "access_token": access_token}
+            if updates.get("status") == "异常" and current.get("status") != "异常" and "abnormal_count" not in updates:
+                next_payload["abnormal_count"] = max(0, int(current.get("abnormal_count") or 0)) + 1
+            account = self._normalize_account(next_payload)
             if account is None:
                 return None
             if account.get("status") == "限流" and config.auto_remove_rate_limited_accounts:

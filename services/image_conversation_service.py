@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from services.config import DATA_DIR
-from services.image_sqlite_store import ImageSQLiteStore, get_image_sqlite_store, is_sqlite_image_store
+from services.image_errors import image_error_code
+from services.image_sqlite_store import ImageSQLiteStore, compute_conversation_refs, get_image_sqlite_store, is_sqlite_image_store
 from services.image_tags_service import rel_from_public_url
 
 
@@ -88,54 +89,71 @@ class ImageConversationService:
         items.sort(key=lambda item: _timestamp(item.get("updatedAt")), reverse=True)
         return {"items": items}
 
-    def list_image_refs(self) -> list[dict[str, Any]]:
-        """列出所有会话的结果图引用，供图片管理按会话筛选/删除使用（与登录身份无关）。"""
+    def _reference_rows(self) -> list[dict[str, Any]]:
         if self._sqlite is not None:
-            refs: list[dict[str, Any]] = []
-            for row in self._sqlite.list_conversation_refs_rows():
-                paths = list(row["refs"].get("results") or [])
-                if not paths:
-                    continue
-                refs.append({
-                    "conversation_id": row["conversation_id"],
-                    "title": row["title"],
-                    "owner_id": row["owner_id"],
-                    "updated_at": row["updated_at"],
-                    "filenames": [Path(rel).name for rel in paths],
-                    "paths": paths,
-                })
-            return refs
+            return self._sqlite.list_conversation_refs_rows()
         with self._lock:
             items = list(self._items.values())
-        refs = []
-        for item in items:
-            turns = item.get("turns") if isinstance(item.get("turns"), list) else []
-            filenames: list[str] = []
-            paths: list[str] = []
-            for turn in turns:
-                if not isinstance(turn, dict):
-                    continue
-                images = turn.get("images")
-                if not isinstance(images, list):
-                    continue
-                for image in images:
-                    if not isinstance(image, dict) or image.get("removed"):
-                        continue
-                    rel = rel_from_public_url(image.get("url"))
-                    if rel:
-                        paths.append(rel)
-                        filenames.append(Path(rel).name)
-            if not filenames:
-                continue
-            refs.append({
+        return [
+            {
                 "conversation_id": _clean(item.get("id")),
                 "title": _clean(item.get("title")),
                 "owner_id": _clean(item.get("owner_id")),
                 "updated_at": _clean(item.get("updatedAt")),
-                "filenames": filenames,
+                "refs": compute_conversation_refs(item),
+            }
+            for item in items
+        ]
+
+    def list_image_refs(self, *, include_references: bool = False) -> list[dict[str, Any]]:
+        """结果图用于会话归属，参考图单独用于分类，不改变按会话删除的范围。"""
+        refs = []
+        for row in self._reference_rows():
+            paths = row["refs"].get("results") or []
+            references = (row["refs"].get("references") or []) if include_references else []
+            if not paths and not references:
+                continue
+            refs.append({
+                "conversation_id": row["conversation_id"],
+                "title": row["title"],
+                "owner_id": row["owner_id"],
+                "updated_at": row["updated_at"],
+                "filenames": [Path(rel).name for rel in paths],
                 "paths": paths,
+                "references": references,
             })
         return refs
+
+    def image_sources(self, identity: dict[str, object], rel: str) -> list[dict[str, Any]]:
+        """仅展开当前用户命中路径的会话。文件名相同不能作为来源依据。"""
+        sources = []
+        owner = _owner_id(identity)
+        for row in self._reference_rows():
+            refs = row["refs"]
+            if row["owner_id"] != owner or not any(rel in refs.get(k, []) for k in ("results", "references")):
+                continue
+            conversation = self.get_conversation(identity, row["conversation_id"])
+            if not conversation:
+                continue
+            for number, turn in enumerate(conversation.get("turns") or [], 1):
+                if not isinstance(turn, dict) or not turn.get("id"):
+                    continue
+                for field, kind in (("images", "result"), ("referenceImages", "reference")):
+                    if turn.get("resultsDeleted" if kind == "result" else "promptDeleted"):
+                        continue
+                    for index, image in enumerate(turn.get(field) or []):
+                        if not isinstance(image, dict) or image.get("removed") or rel_from_public_url(image.get("url")) != rel:
+                            continue
+                        sources.append({
+                            "conversation_id": row["conversation_id"],
+                            "title": row["title"],
+                            "turn_id": turn["id"],
+                            "turn_number": number,
+                            "kind": kind,
+                            "image_id": _clean(image.get("id")) if kind == "result" else str(index),
+                        })
+                        break
+        return sorted(sources, key=lambda source: source["kind"] != "result")
 
     def get_conversation_owners(self, conversation_id: str) -> set[str]:
         """查询某个裸 conversation_id 对应的所有 owner_id，用于防止跨用户同 ID 破坏性误删。"""
@@ -478,7 +496,22 @@ class ImageConversationService:
 
     @staticmethod
     def _public(item: dict[str, Any]) -> dict[str, Any]:
-        return {key: value for key, value in item.items() if key != "owner_id"}
+        result = {key: value for key, value in item.items() if key != "owner_id"}
+        # 兼容没有错误分类的旧记录，仅读取时补全，不改写存储。
+        if isinstance(item.get("turns"), list):
+            turns = []
+            for turn in item["turns"]:
+                if isinstance(turn, dict) and isinstance(turn.get("images"), list):
+                    images = [
+                        {**image, "errorCode": image_error_code(image.get("error"))}
+                        if isinstance(image, dict) and image.get("status") == "error" and not image.get("errorCode")
+                        else image
+                        for image in turn["images"]
+                    ]
+                    turn = {**turn, "images": images}
+                turns.append(turn)
+            result["turns"] = turns
+        return result
 
     def _load_locked(self) -> dict[str, dict[str, Any]]:
         items = self._migrate_legacy_locked()

@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 from services import image_service
+from services.image_sqlite_store import ImageSQLiteStore
 from services.image_conversation_service import ImageConversationService, image_filename_from_url
 
 OWNER = {"id": "owner-1", "name": "Owner", "role": "admin"}
@@ -47,7 +48,7 @@ class FakeStorage:
             items = [item for item in items if str(item.get("date") or "") <= end_date]
         return [dict(item) for item in items]
 
-    def list_items_fast(self, _base_url: str, start_date: str = "", end_date: str = "") -> list[dict[str, object]]:
+    def list_items_fast(self, _base_url: str, start_date: str = "", end_date: str = "", *, reference_paths=None) -> list[dict[str, object]]:
         return self.list_items(_base_url, start_date=start_date, end_date=end_date)
 
     def delete(self, rel: str) -> bool:
@@ -85,6 +86,41 @@ class ImageFilenameTests(unittest.TestCase):
 
 
 class ImageConversationRefTests(unittest.TestCase):
+    def test_sources_and_reference_filter_for_both_stores(self):
+        rel = "2026/10/13/a.png"
+        uploaded = "inputs/2026/10/13/other.png"
+        for sqlite in (False, True):
+            with self.subTest(sqlite=sqlite), tempfile.TemporaryDirectory() as tmp:
+                db = ImageSQLiteStore(Path(tmp) / "images.db") if sqlite else None
+                service = ImageConversationService(Path(tmp) / "history.json", sqlite_store=db)
+                original = conversation("c1", "生成", "2026-10-13T01:00:00Z", ["a.png"])
+                edit = conversation("c2", "编辑", "2026-10-13T02:00:00Z", [])
+                turn = edit["turns"][0]
+                turn["referenceImages"] = [{"url": "/images/" + path} for path in (rel, uploaded)]
+                turn["maskImages"] = [{"url": "/images/mask.png"}]
+                turn["images"] = [{"id": "err", "status": "error", "error": "no available image quota"}]
+                service.save_conversations(OWNER, [original, edit])
+                service.save_conversations({"id": "other"}, [conversation("private", "私有", "", ["a.png"])])
+                sources = service.image_sources(OWNER, rel)
+                self.assertEqual([(r["turn_id"], r["kind"], r["image_id"]) for r in sources],
+                                 [("c1-turn", "result", "c1-img-0"), ("c2-turn", "reference", "0")])
+                self.assertEqual(service.image_sources(OWNER, "2026/10/14/a.png"), [])
+                self.assertEqual(service.image_sources(OWNER, "mask.png"), [])
+                self.assertEqual(service.image_sources({"id": "other"}, uploaded), [])
+                loaded = service.get_conversation(OWNER, "c2")
+                self.assertEqual(loaded["turns"][0]["images"][0]["errorCode"], "quota_exhausted")
+                items = [storage_item(path, "2026-10-13") for path in (rel, uploaded, "mask.png")]
+                with mock.patch.object(image_service, "image_conversation_service", service), \
+                     mock.patch.object(image_service, "image_storage_service", FakeStorage(items)), \
+                     mock.patch.object(image_service, "load_tags", return_value={rel: ["收藏"]}):
+                    refs = image_service.list_images("", kind="reference", owner_id="owner-1", page=1, page_size=1)
+                    self.assertEqual(refs["total"], 2)
+                    self.assertTrue(refs["items"][0]["is_reference"])
+                    favorites = image_service.list_images("", kind="reference", tags=["收藏"])
+                    self.assertEqual([item["path"] for item in favorites["items"]], [rel])
+                    generated = image_service.list_images("", kind="generated")
+                    self.assertEqual([item["path"] for item in generated["items"]], [rel])
+
     def test_list_image_refs_collects_filenames_per_conversation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             service = ImageConversationService(Path(tmp) / "image_conversations.json")
@@ -276,6 +312,19 @@ class ImageListConversationTests(unittest.TestCase):
         result = image_service.list_images("http://app.test")
 
         self.assertEqual(result["items"][0]["conversation_id"], "new")
+
+    def test_delete_by_date_or_selection_preserves_references_and_shared_files(self):
+        rels = ["2026/10/13/" + name for name in ("shared.png", "ref.png", "free.png")]
+        for by_date in (False, True):
+            with self.subTest(by_date=by_date):
+                storage = self.use(
+                    [{"conversation_id": key, "filenames": ["shared.png"]} for key in ("c1", "c2")],
+                    [storage_item(rel, "2026-10-13") for rel in rels],
+                    prompt_refs={rels[1]},
+                )
+                result = image_service.delete_images(paths=rels, all_matching=by_date, end_date="2026-10-13")
+                self.assertEqual(result, {"removed": 1, "protected": 2})
+                self.assertEqual(storage.deleted, [rels[2]])
 
     def test_delete_images_by_conversation(self) -> None:
         refs = [

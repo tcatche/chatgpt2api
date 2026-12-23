@@ -30,6 +30,8 @@ export type ImageLightboxGroup = {
 };
 
 type ImageResultsProps = {
+  turns: ImageTurn[];
+  initialTurnId?: string;
   selectedConversation: ImageConversation | null;
   onOpenLightbox: (group: ImageLightboxGroup) => void;
   onContinueEdit: (conversationId: string, image: StoredImage | StoredReferenceImage) => void;
@@ -229,6 +231,7 @@ const ImageTurnCard = memo(function ImageTurnCard({
   return (
     <div
       className="flex flex-col gap-3 sm:gap-4"
+      data-turn-id={turn.id}
       style={{ contentVisibility: "auto", containIntrinsicSize: "auto 380px" }}
     >
       {!turn.promptDeleted ? (
@@ -253,7 +256,7 @@ const ImageTurnCard = memo(function ImageTurnCard({
                 <div className="mb-3 text-[11px] font-medium uppercase tracking-wide text-stone-400">本轮参考图</div>
                 <div className="flex flex-wrap justify-start gap-3">
                   {turn.referenceImages.map((image, index) => (
-                    <div key={`${turn.id}-${image.name}-${index}`} className="flex flex-col items-start gap-2">
+                    <div data-image-key={`reference:${index}`} key={`${turn.id}-${image.name}-${index}`} className="flex flex-col items-start gap-2">
                       <button
                         type="button"
                         onClick={() => onOpenLightbox({ turnId: turn.id, kind: "references", images: referenceLightboxImages, index })}
@@ -316,6 +319,7 @@ const ImageTurnCard = memo(function ImageTurnCard({
                   return (
                     <div
                       key={image.id}
+                      data-image-key={`result:${image.id}`}
                       className="group overflow-hidden rounded-2xl bg-white ring-1 ring-stone-200/70 transition hover:ring-stone-300/90 hover:shadow-[0_10px_40px_-24px_rgba(15,23,42,0.35)]"
                     >
                       <LazyImage
@@ -560,6 +564,8 @@ const ImageTurnCard = memo(function ImageTurnCard({
 
 export const ImageResults = memo(function ImageResults({
   selectedConversation,
+  turns,
+  initialTurnId,
   onOpenLightbox,
   onContinueEdit,
   onAnnotateImage,
@@ -573,12 +579,14 @@ export const ImageResults = memo(function ImageResults({
   onToggleFavorite,
   formatConversationTime,
 }: ImageResultsProps) {
-  const [visibleTurnCount, setVisibleTurnCount] = useState(INITIAL_VISIBLE_TURNS);
-  const conversationId = selectedConversation?.id ?? null;
-
-  useEffect(() => {
-    setVisibleTurnCount(INITIAL_VISIBLE_TURNS);
-  }, [conversationId]);
+  const [visibleTurnCount, setVisibleTurnCount] = useState(() => {
+    const target = initialTurnId ? turns.findIndex((turn) => turn.id === initialTurnId) : -1;
+    return target < 0 ? INITIAL_VISIBLE_TURNS : Math.max(INITIAL_VISIBLE_TURNS, turns.length - target);
+  });
+  const originalIndices = useMemo(
+    () => new Map(selectedConversation?.turns.map((turn, index) => [turn.id, index])),
+    [selectedConversation?.turns],
+  );
 
   const updateImageDimensions = useCallback((id: string, width: number, height: number) => {
     const dimensions = formatImageDimensions(width, height);
@@ -613,12 +621,11 @@ export const ImageResults = memo(function ImageResults({
     );
   }
 
-  const totalTurns = selectedConversation.turns.length;
-  const startIndex = Math.max(0, totalTurns - visibleTurnCount);
-  const hiddenTurnCount = startIndex;
-  const visibleTurns = startIndex > 0
-    ? selectedConversation.turns.slice(startIndex)
-    : selectedConversation.turns;
+  if (turns.length === 0) {
+    return <p className="py-12 text-center text-sm text-stone-400">当前筛选下没有图片</p>;
+  }
+  const hiddenTurnCount = Math.max(0, turns.length - visibleTurnCount);
+  const visibleTurns = turns.slice(hiddenTurnCount);
 
   return (
     <div className="mx-auto flex w-full max-w-[980px] flex-col gap-6 sm:gap-10">
@@ -640,7 +647,7 @@ export const ImageResults = memo(function ImageResults({
           key={turn.id}
           conversationId={selectedConversation.id}
           turn={turn}
-          turnIndex={startIndex + offset}
+          turnIndex={originalIndices.get(turn.id) ?? offset}
           favoriteUrls={favoriteUrls}
           onOpenLightbox={onOpenLightbox}
           onContinueEdit={onContinueEdit}

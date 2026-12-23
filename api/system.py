@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict
 from api.support import require_admin, require_identity, resolve_image_base_url
 from services.backup_service import BackupError, backup_service
 from services.config import config
+from services.image_conversation_service import image_conversation_service
 from services.image_service import (
     compress_images,
     delete_images,
@@ -120,11 +121,12 @@ def create_router(app_version: str) -> APIRouter:
         end_date: str = "",
         conversation_id: str = "",
         tags: str = "",
+        kind: str = Query(default="", pattern="^(reference|generated)?$"),
         page: int | None = None,
         page_size: int = 12,
         authorization: str | None = Header(default=None),
     ):
-        require_admin(authorization)
+        identity = require_admin(authorization)
         tag_list = [item.strip() for item in tags.split(",") if item.strip()] if tags else None
         return await run_in_threadpool(
             list_images,
@@ -133,9 +135,16 @@ def create_router(app_version: str) -> APIRouter:
             end_date=end_date.strip(),
             conversation_id=conversation_id.strip(),
             tags=tag_list,
+            kind=kind,
+            owner_id=str(identity.get("id") or "anonymous"),
             page=page,
             page_size=page_size,
         )
+
+    @router.get("/api/images/sources")
+    async def get_image_sources(path: str, authorization: str | None = Header(default=None)):
+        identity = require_admin(authorization)
+        return {"items": await run_in_threadpool(image_conversation_service.image_sources, identity, path.strip())}
 
     @router.get("/images/{image_path:path}", include_in_schema=False)
     async def get_image(image_path: str):

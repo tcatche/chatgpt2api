@@ -210,7 +210,9 @@ def _with_conversation(
 ) -> dict[str, object]:
     rel = _normalize_rel(str(item.get("path") or ""))
     name = str(item.get("name") or Path(rel).name)
-    entry = by_path.get(rel) or by_name.get(name)
+    entry = by_path.get(rel)
+    if entry is None and not item.get("is_reference"):
+        entry = by_name.get(name)
     if entry is None:
         return {**item, "conversation_id": "", "conversation_title": ""}
     return {
@@ -225,7 +227,7 @@ def _matches_conversation(item: dict[str, object], conversation_id: str) -> bool
         return True
     item_conversation = str(item.get("conversation_id") or "")
     if conversation_id == UNLINKED_CONVERSATION_ID:
-        return not item_conversation
+        return not item_conversation and not item.get("is_reference")
     return item_conversation == conversation_id
 
 
@@ -276,9 +278,15 @@ def list_images(
     tags: list[str] | None = None,
     page: int | None = None,
     page_size: int = 12,
+    kind: str = "",
+    owner_id: str | None = None,
 ) -> dict[str, object]:
     all_tags = load_tags()
-    refs = image_conversation_service.list_image_refs()
+    refs = image_conversation_service.list_image_refs(include_references=True)
+    reference_paths = {
+        path for ref in refs if owner_id is None or ref.get("owner_id") == owner_id
+        for path in ref.get("references", [])
+    }
     by_path, by_name = _conversation_image_indexes(refs)
     all_items = [
         _with_conversation(
@@ -287,11 +295,12 @@ def list_images(
                 "url": str(item.get("url") or f"{base_url.rstrip('/')}/images/{item['path']}"),
                 "thumbnail_url": thumbnail_url(base_url, str(item["path"])),
                 "tags": all_tags.get(str(item["path"]), []),
+                "is_reference": str(item["path"]) in reference_paths,
             },
             by_path,
             by_name,
         )
-        for item in image_storage_service.list_items_fast(base_url)
+        for item in image_storage_service.list_items_fast(base_url, reference_paths=reference_paths)
     ]
     date_items = [
         item
@@ -301,16 +310,18 @@ def list_images(
     ]
     conversation_items = [item for item in date_items if _matches_conversation(item, conversation_id)]
     wanted_tags = [tag.strip() for tag in (tags or []) if tag and tag.strip()]
-    if wanted_tags:
+    if kind or wanted_tags:
         matched_items = [
             item
             for item in conversation_items
-            if all(tag in (item.get("tags") or []) for tag in wanted_tags)
+            if (kind != "reference" or item["is_reference"])
+            and (kind != "generated" or str(item["path"]) in by_path)
+            and all(tag in (item.get("tags") or []) for tag in wanted_tags)
         ]
     else:
         matched_items = conversation_items
-    unlinked_count = sum(1 for item in date_items if not item.get("conversation_id"))
-    unlinked_total = sum(1 for item in all_items if not item.get("conversation_id"))
+    unlinked_count = sum(1 for item in date_items if _matches_conversation(item, UNLINKED_CONVERSATION_ID))
+    unlinked_total = sum(1 for item in all_items if _matches_conversation(item, UNLINKED_CONVERSATION_ID))
     total = len(matched_items)
     unfiltered_total = len(conversation_items)
     if page is not None:
@@ -394,6 +405,16 @@ def delete_images(paths: list[str] | None = None, start_date: str = "", end_date
         ]
     else:
         targets = paths or []
+    # 按日期或路径操作没有特定的来源会话，跳过被复用的文件，也保留其缩略图和标签。
+    protected: set[str] = set()
+    if not conversation_id and targets:
+        prompt_refs = image_conversation_service.all_prompt_reference_paths()
+        owners = image_conversation_service.count_path_owners()
+        protected = {
+            rel for rel in (_normalize_rel(path) for path in targets)
+            if rel in prompt_refs or owners.get(rel, 0) > 1
+        }
+        targets = [path for path in targets if _normalize_rel(path) not in protected]
     removed = 0
     removed_rels: list[str] = []
     for item in targets:
@@ -430,7 +451,10 @@ def delete_images(paths: list[str] | None = None, start_date: str = "", end_date
             logger.error(f"标记共享图片已删除失败：{exc}")
     _cleanup_empty_dirs(root)
     _cleanup_empty_dirs(config.image_thumbnails_dir)
-    return {"removed": removed}
+    result = {"removed": removed}
+    if protected:
+        result["protected"] = len(protected)
+    return result
 
 
 def download_images_zip(paths: list[str]) -> io.BytesIO:

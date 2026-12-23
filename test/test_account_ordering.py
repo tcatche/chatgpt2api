@@ -150,6 +150,43 @@ class AccountOrderingTests(unittest.TestCase):
         self.assertEqual(item["password"], "pw1")
         self.assertEqual(item["totp_secret"], "TOTP1")
 
+    def test_abnormal_count_increments_on_transition_and_persists_across_reimport(self) -> None:
+        old_token = _make_jwt("flaky@example.com", "oldsig")
+        new_token = _make_jwt("flaky@example.com", "newsig")
+        service = AccountService(
+            MemoryStorage(
+                [
+                    {
+                        "access_token": old_token,
+                        "email": "flaky@example.com",
+                        "status": "正常",
+                        "created_at": "2026-10-01 08:00:00",
+                    }
+                ]
+            )
+        )
+
+        # 正常 -> 异常：+1
+        updated = service.update_account(old_token, {"status": "异常", "quota": 0}, quiet=True)
+        self.assertIsNotNone(updated)
+        self.assertEqual(updated["abnormal_count"], 1)
+
+        # 已是异常再次更新为异常：不重复累加
+        updated_again = service.update_account(old_token, {"status": "异常", "quota": 0}, quiet=True)
+        self.assertIsNotNone(updated_again)
+        self.assertEqual(updated_again["abnormal_count"], 1)
+
+        # 同邮箱导入新 Token：状态恢复正常，但累计异常次数保留
+        with mock.patch.object(AccountService, "_save_cumulative_total"):
+            reimported = service.add_accounts([new_token])
+        self.assertEqual(reimported["items"][0]["status"], "正常")
+        self.assertEqual(reimported["items"][0]["abnormal_count"], 1)
+
+        # 新 Token 再次异常：累加到 2
+        updated_second = service.update_account(new_token, {"status": "异常", "quota": 0}, quiet=True)
+        self.assertIsNotNone(updated_second)
+        self.assertEqual(updated_second["abnormal_count"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

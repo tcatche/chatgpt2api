@@ -4,6 +4,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ArrowDown, History, LoaderCircle, Plus } from "lucide-react";
 import { toast } from "sonner";
 
+import { ConversationActivity } from "@/app/image/components/conversation-activity";
+import { filterTurns, retryReason, type ImageFilter } from "@/app/image/image-activity";
 import { ImageComposer, resolveSizePreset } from "@/app/image/components/image-composer";
 import { ConversationToolbar } from "@/app/image/components/conversation-toolbar";
 import { ImageDrawingDialog } from "@/app/image/components/image-drawing-dialog";
@@ -286,27 +288,17 @@ function getConversationResultSources(conversation: ImageConversation | null | u
   return conversation?.turns.flatMap(getTurnResultSources) || [];
 }
 
-async function buildReferenceImageFromStoredImage(image: StoredImage, fileName: string) {
+async function buildReferenceImageFromStoredImage(image: StoredImage, fileName: string): Promise<StoredReferenceImage | null> {
+  const publicBase = useSettingsStore.getState().config?.image_storage?.public_base_url?.replace(/\/+$/, "");
+  if (image.url && (_storageRelFromResultUrl(image.url) || (publicBase && image.url.startsWith(publicBase + "/")))) {
+    // 站内图保留原路径，使来源追溯及删除保护都能识别这次引用。
+    return { name: fileName, type: "image/png", url: image.url };
+  }
   const direct = buildReferenceImageFromResult(image, fileName);
-  if (direct?.dataUrl) {
-    return {
-      referenceImage: direct,
-      file: dataUrlToFile(direct.dataUrl, direct.name, direct.type),
-    };
-  }
-
-  if (!image.url) {
-    return null;
-  }
+  if (direct) return direct;
+  if (!image.url) return null;
   const file = await fetchImageAsFile(image.url, fileName);
-  return {
-    referenceImage: {
-      name: file.name,
-      type: file.type || "image/png",
-      dataUrl: await readFileAsDataUrl(file),
-    },
-    file,
-  };
+  return { name: file.name, type: file.type || "image/png", dataUrl: await readFileAsDataUrl(file) };
 }
 
 function taskDataToStoredImage(image: StoredImage, task: ImageTask): StoredImage {
@@ -332,6 +324,7 @@ function taskDataToStoredImage(image: StoredImage, task: ImageTask): StoredImage
       url: first.url,
       revised_prompt: first.revised_prompt,
       error: undefined,
+      errorCode: undefined,
       durationMs: task.duration_ms,
     };
   }
@@ -344,6 +337,7 @@ function taskDataToStoredImage(image: StoredImage, task: ImageTask): StoredImage
       taskStatus: undefined,
       progress: undefined,
       error: task.error || "生成失败",
+      errorCode: task.error_code,
       durationMs: task.duration_ms,
     };
   }
@@ -632,19 +626,24 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
 
   // 收藏状态：图片 url -> 是否已收藏。进入会话时批量拉一次，之后本地维护
   const [favoriteUrls, setFavoriteUrls] = useState<Record<string, boolean>>({});
-  const favoriteLoadedForRef = useRef<string | null>(null);
+  const [filter, setFilter] = useState<ImageFilter>("all");
+  const sourceTarget = useRef<{ conversationId: string; turnId: string; imageKey: string } | null>(null);
+  const filteredTurns = useMemo(
+    () => selectedConversation ? filterTurns(selectedConversation, filter, favoriteUrls) : [],
+    [selectedConversation, filter, favoriteUrls],
+  );
+
+  useEffect(() => {
+    setFilter("all");
+  }, [selectedConversationId]);
 
   useEffect(() => {
     const conversation = activeConversation;
     if (!conversation) {
-      favoriteLoadedForRef.current = null;
       setFavoriteUrls({});
       return;
     }
-    if (favoriteLoadedForRef.current === conversation.id) {
-      return;
-    }
-    favoriteLoadedForRef.current = conversation.id;
+    setFavoriteUrls({});
     const urls = Array.from(
       new Set(
         conversation.turns.flatMap((turn) =>
@@ -652,10 +651,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         ),
       ),
     );
-    if (urls.length === 0) {
-      setFavoriteUrls({});
-      return;
-    }
+    if (urls.length === 0) return;
     let cancelled = false;
     void lookupImageTags(urls)
       .then((data) => {
@@ -666,7 +662,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         for (const item of data.items) {
           next[item.url] = item.tags.includes(FAVORITE_TAG);
         }
-        setFavoriteUrls(next);
+        setFavoriteUrls((current) => ({ ...next, ...current }));
       })
       .catch(() => {
         // 标签读取失败不影响出图，星标保持未收藏状态
@@ -674,7 +670,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     return () => {
       cancelled = true;
     };
-  }, [activeConversation]);
+  }, [activeConversation?.id]);
 
   const handleToggleFavorite = useCallback(
     async (url: string) => {
@@ -818,6 +814,21 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
       setConversations(items);
       const storedConversationId =
         typeof window !== "undefined" ? window.localStorage.getItem(ACTIVE_CONVERSATION_STORAGE_KEY) : null;
+      const params = new URLSearchParams(window.location.search);
+      const sourceId = params.get("conversation");
+      const turnId = params.get("turn");
+      if (sourceId && turnId) {
+        if (items.some((item) => item.id === sourceId)) {
+          sourceTarget.current = {
+            conversationId: sourceId,
+            turnId,
+            imageKey: `${params.get("kind")}:${params.get("image")}`,
+          };
+          setSelectedConversationId(sourceId);
+          return;
+        }
+        toast.message("来源会话已删除或不可访问");
+      }
       const nextSelectedConversationId =
         (storedConversationId && items.some((conversation) => conversation.id === storedConversationId)
           ? storedConversationId
@@ -960,6 +971,32 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
       return;
     }
 
+    const target = sourceTarget.current;
+    if (target && target.conversationId === selectedConversation.id) {
+      if (isConversationLoading) return;
+      scrollPositionsRef.current.delete(selectedConversation.id);
+      shouldStickToBottomRef.current = false;
+      const frame = requestAnimationFrame(() => {
+        const turn = Array.from(element.querySelectorAll<HTMLElement>("[data-turn-id]"))
+          .find((node) => node.dataset.turnId === target.turnId);
+        const image = Array.from(turn?.querySelectorAll<HTMLElement>("[data-image-key]") ?? [])
+          .find((node) => node.dataset.imageKey === target.imageKey);
+        sourceTarget.current = null;
+        element.style.visibility = "";
+        isRestoringScrollRef.current = false;
+        if (!image) {
+          toast.message("原图位置已变更或图片已删除");
+          turn?.scrollIntoView({ block: "center" });
+          return;
+        }
+        image.scrollIntoView({ block: "center" });
+        image.animate(
+          [{ outline: "3px solid #0ea5e9", outlineOffset: "3px" }, { outline: "3px solid transparent", outlineOffset: "6px" }],
+          { duration: 2400 },
+        );
+      });
+      return () => cancelAnimationFrame(frame);
+    }
     const savedScrollTop = scrollPositionsRef.current.get(selectedConversation.id);
 
     if (savedScrollTop != null && savedScrollTop > 0) {
@@ -1000,7 +1037,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
 
     const btn = scrollToLatestBtnRef.current;
     if (btn) btn.style.display = "";
-  }, [selectedConversation?.id, selectedConversation?.updatedAt, selectedConversation?.turns.length, scrollResultsToLatest]);
+  }, [selectedConversation?.id, selectedConversation?.updatedAt, selectedConversation?.turns.length, scrollResultsToLatest, isConversationLoading]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -1367,7 +1404,8 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     // 连图片一起删：先删磁盘文件（此时会话还留着，后端才能反查到图片归属）
     if (options.withImages && removedSources.length > 0) {
       try {
-        await deleteManagedImages({ paths: removedSources.map(_storageRelFromResultUrl).filter(Boolean) });
+        const result = await deleteManagedImages({ paths: removedSources.map(_storageRelFromResultUrl).filter(Boolean) });
+        if (result.protected) toast.message(`已保留 ${result.protected} 张仍被引用的图片`);
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "删除图片失败");
       }
@@ -1412,7 +1450,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
           }
           const images = turn.images.map((image) =>
             image.id === imageId
-              ? { ...image, status: "error" as const, url: undefined, b64_json: undefined, error: "图片已删除" }
+              ? { ...image, status: "error" as const, url: undefined, b64_json: undefined, removed: true, error: "图片已删除" }
               : image,
           );
           const derived = deriveTurnStatus({ ...turn, images });
@@ -1530,10 +1568,10 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     async (conversationId: string, image: StoredImage | StoredReferenceImage) => {
       try {
         const nextReference = "id" in image
-          ? (await buildReferenceImageFromStoredImage(
+          ? await buildReferenceImageFromStoredImage(
               image,
               `conversation-${conversationId}-${Date.now()}.png`,
-            ))?.referenceImage ?? null
+            )
           : image;
         if (!nextReference) {
           return;
@@ -1582,7 +1620,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         throw new Error("无法读取要标注编辑的图片");
       }
       setSelectedConversationId(drawingDialog.conversationId);
-      setReferenceImages([source.referenceImage]);
+      setReferenceImages([source]);
       setMaskImages([storedDrawing]);
       setImagePrompt("");
       textareaRef.current?.focus();
@@ -1638,10 +1676,10 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     if (!lightboxGroup || !selectedConversation) {
       return [];
     }
-    return selectedConversation.turns.filter(
+    return filteredTurns.filter(
       (turn) => !turn.resultsDeleted && hasTurnLightboxImages(turn, lightboxGroup.kind),
     );
-  }, [lightboxGroup, selectedConversation]);
+  }, [lightboxGroup, selectedConversation, filteredTurns]);
 
   const lightboxGroupPosition = lightboxGroup
     ? lightboxGroupTurns.findIndex((turn) => turn.id === lightboxGroup.turnId)
@@ -1672,12 +1710,13 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     setLightboxIndex((current) => Math.min(current, images.length - 1));
   }, [lightboxGroup, lightboxGroupPosition, lightboxGroupTurns]);
 
-  const createLoadingImages = (turnId: string, count: number) =>
+  const createLoadingImages = (turnId: string, count: number, batchId: string) =>
     Array.from({ length: count }, (_, index) => {
       const imageId = `${turnId}-${index}`;
       return {
         id: imageId,
         taskId: imageId,
+        batchId,
         status: "loading" as const,
       };
     });
@@ -1730,7 +1769,8 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
               nextImage.status !== image.status ||
               nextImage.url !== image.url ||
               nextImage.b64_json !== image.b64_json ||
-              nextImage.error !== image.error;
+              nextImage.error !== image.error ||
+              nextImage.errorCode !== image.errorCode;
             const isUiChange =
               isDurableChange ||
               nextImage.taskStatus !== image.taskStatus ||
@@ -1778,7 +1818,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         }
       };
 
-      const markImagesFailed = async (taskIds: string[], message: string) => {
+      const markImagesFailed = async (taskIds: string[], message: string, errorCode?: string) => {
         if (taskIds.length === 0) {
           return;
         }
@@ -1791,7 +1831,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
                 return image;
               }
               turnChanged = true;
-              return { ...image, status: "error" as const, error: message };
+              return { ...image, status: "error" as const, error: message, errorCode };
             });
             if (!turnChanged) {
               return turn;
@@ -1833,7 +1873,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
               maskUrls = masks.flatMap((image) => (image.url ? [image.url] : []));
             } catch (error) {
               const message = error instanceof Error ? error.message : "参考图上传失败";
-              await markImagesFailed(images.map((image) => image.taskId || image.id), message);
+              await markImagesFailed(images.map((image) => image.taskId || image.id), message, "reference_error");
               toast.error(`参考图上传失败：${message}`);
               continue;
             }
@@ -2003,7 +2043,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
           ratio: sourceTurn.ratio,
           tier: sourceTurn.tier,
           quality: sourceTurn.quality,
-          images: createLoadingImages(nextTurnId, count),
+          images: createLoadingImages(nextTurnId, count, now),
           createdAt: now,
           status: "queued",
         };
@@ -2060,7 +2100,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
             ratio: sourceTurn.ratio,
             tier: sourceTurn.tier,
             quality: sourceTurn.quality,
-            images: createLoadingImages(nextTurnId, count),
+            images: createLoadingImages(nextTurnId, count, now),
             createdAt: now,
             status: "queued",
           };
@@ -2125,7 +2165,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
             ratio: sourceTurn.ratio,
             tier: sourceTurn.tier,
             quality: sourceTurn.quality,
-            images: createLoadingImages(nextTurnId, favoritedCount),
+            images: createLoadingImages(nextTurnId, favoritedCount, now),
             createdAt: now,
             status: "queued" as const,
           }];
@@ -2156,7 +2196,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
 
   // 批量重跑失败图：只把 status=error 的单张结果换成 loading，成功的结果不动
   const handleBatchRegenerateErrors = useCallback(
-    async (conversationId: string) => {
+    async (conversationId: string, imageIds?: ReadonlySet<string>) => {
       const lockKey = `batch-errors:${conversationId}`;
       if (actionLocksRef.current.has(lockKey)) {
         return;
@@ -2177,7 +2217,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
           let changed = false;
           const images = turn.images.map((image) => {
             // 已删除的图不参与批量重试，避免把主人主动删掉的图又生成回来
-            if (image.status !== "error" || image.removed) {
+            if (!retryReason(turn, image) || (imageIds && !imageIds.has(image.id))) {
               return image;
             }
             changed = true;
@@ -2186,7 +2226,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
               replacedUrls.push(image.url);
             }
             const nextImageId = `${turn.id}-${createId()}`;
-            return { id: nextImageId, taskId: nextImageId, status: "loading" as const };
+            return { id: nextImageId, taskId: nextImageId, batchId: now, status: "loading" as const };
           });
           if (!changed) {
             return turn;
@@ -2251,7 +2291,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
                 return image;
               }
               changed = true;
-              return { id: image.id, status: "error" as const, error: "已取消" };
+              return { id: image.id, batchId: image.batchId, status: "error" as const, error: "已取消", errorCode: "cancelled" };
             });
             if (!changed) {
               return turn;
@@ -2305,6 +2345,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
                 ? {
                     id: retryImageId,
                     taskId: retryImageId,
+                    batchId: now,
                     status: "loading" as const,
                   }
                 : image,
@@ -2357,7 +2398,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
               }
               const images = turn.images.map((image) =>
                 !image.removed && image.taskId === taskId
-                  ? { ...image, status: "loading" as const, error: undefined, taskStatus: "running" as const, startTime: image.startTime || Date.now() }
+                  ? { ...image, batchId: taskId, status: "loading" as const, error: undefined, errorCode: undefined, taskStatus: "running" as const, startTime: image.startTime || Date.now() }
                   : image,
               );
               const derived = deriveTurnStatus({ ...turn, images });
@@ -2450,7 +2491,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
           ratio: batch.ratio,
           tier: batch.tier,
           quality: batch.quality,
-          images: createLoadingImages(turnId, batch.count),
+          images: createLoadingImages(turnId, batch.count, now),
           createdAt: now,
           status: "queued",
         };
@@ -2571,7 +2612,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
       ratio: imageRatio,
       tier: imageTier,
       quality: imageQuality,
-      images: createLoadingImages(turnId, parsedCount),
+      images: createLoadingImages(turnId, parsedCount, now),
       createdAt: now,
       status: "queued",
     };
@@ -2613,7 +2654,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
 
   return (
     <>
-      <section className="mx-auto grid h-[calc(100dvh-2.75rem-env(safe-area-inset-top))] min-h-0 w-full max-w-[1380px] grid-cols-1 gap-1 overflow-hidden px-0 pb-[calc(env(safe-area-inset-bottom)+0.25rem)] sm:h-[calc(100dvh-4.25rem)] sm:gap-3 sm:px-3 sm:pb-6 lg:grid-cols-[240px_minmax(0,1fr)]">
+      <section className="fixed inset-x-0 bottom-0 top-[calc(2.5rem+1px+env(safe-area-inset-top))] mx-auto grid min-h-0 w-full max-w-[1380px] grid-cols-1 gap-1 overflow-hidden px-0 pb-[calc(env(safe-area-inset-bottom)+0.25rem)] sm:static sm:h-[calc(100dvh-4.25rem)] sm:gap-3 sm:px-3 sm:pb-6 lg:grid-cols-[240px_minmax(0,1fr)]">
         <div className="hidden h-full min-h-0 border-r border-stone-200/70 pr-3 lg:block">
           <ImageSidebar
             conversations={conversations}
@@ -2685,6 +2726,19 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
             </button>
           </div>
 
+          {selectedConversation && selectedConversation.turns.length > 0 ? (
+            <ConversationActivity
+              key={selectedConversation.id}
+              conversation={selectedConversation}
+              favorites={favoriteUrls}
+              filter={filter}
+              onChange={(next) => {
+                setFilter(next);
+                shouldStickToBottomRef.current = true;
+                requestAnimationFrame(() => scrollResultsToLatest("instant"));
+              }}
+            />
+          ) : null}
           <div className="relative min-h-0 flex-1">
             <div
               ref={resultsViewportRef}
@@ -2699,7 +2753,10 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
                 </div>
               ) : (
                 <ImageResults
+                  key={`${selectedConversation?.id}:${filter}`}
                   selectedConversation={selectedConversation}
+                  turns={filteredTurns}
+                  initialTurnId={sourceTarget.current?.turnId}
                   onOpenLightbox={openLightbox}
                   onContinueEdit={handleContinueEdit}
                   onAnnotateImage={handleAnnotateImage}
@@ -2757,6 +2814,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
             onRemoveReferenceImage={handleRemoveReferenceImage}
             onOpenSketch={() => setDrawingDialog({ mode: "sketch" })}
             conversationToolbar={<ConversationToolbar
+              key={selectedConversation?.id}
               conversation={selectedConversation}
               favoriteUrls={favoriteUrls}
               onBatchRegenerate={handleBatchRegenerate}

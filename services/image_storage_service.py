@@ -357,7 +357,10 @@ class ImageStorageService:
 
             items: list[dict[str, object]] = []
             for rel, item in list(indexed.items()):
-                if not _is_image_rel(rel) or _is_input_rel(rel):
+                # 输入文件仍保留索引供来源查询和 WebDAV 读取，不纳入日期清理。
+                if _is_input_rel(rel):
+                    continue
+                if not _is_image_rel(rel):
                     indexed.pop(rel, None)
                     changed = True
                     continue
@@ -392,7 +395,9 @@ class ImageStorageService:
         items.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
         return items
 
-    def list_items_fast(self, base_url: str, start_date: str = "", end_date: str = "") -> list[dict[str, object]]:
+    def list_items_fast(
+        self, base_url: str, start_date: str = "", end_date: str = "", *, reference_paths: set[str] | None = None,
+    ) -> list[dict[str, object]]:
         """图片管理列表的只读快路径：只读内存索引，不做全盘扫描与逐项探盘。
 
         与 list_items 返回的 item 结构保持一致，供 /api/images 使用。
@@ -403,7 +408,7 @@ class ImageStorageService:
             indexed = self._load_clean_index()
         items: list[dict[str, object]] = []
         for rel, item in indexed.items():
-            if not _is_image_rel(rel) or _is_input_rel(rel):
+            if _is_input_rel(rel) and (not reference_paths or rel not in reference_paths):
                 continue
             day = str(item.get("date") or "")
             if start_date and day < start_date:
@@ -434,18 +439,19 @@ class ImageStorageService:
                 if not path.is_file() or not _is_image_rel(path.name):
                     continue
                 rel = path.relative_to(root).as_posix()
-                if _is_input_rel(rel) or rel in indexed:
+                if rel in indexed:
                     continue
                 dimensions = None
                 try:
                     dimensions = _image_dimensions(path.read_bytes())
                 except Exception:
                     dimensions = None
+                parts = rel.split("/")[1 if _is_input_rel(rel) else 0:]
                 indexed[rel] = {
                     "rel": rel,
                     "path": rel,
                     "name": path.name,
-                    "date": "-".join(rel.split("/")[:3]) if len(rel.split("/")) >= 4 else datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d"),
+                    "date": "-".join(parts[:3]) if len(parts) >= 4 else datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d"),
                     "size": path.stat().st_size,
                     "created_at": datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
                     "storage": "local",
@@ -456,7 +462,7 @@ class ImageStorageService:
                 added += 1
                 changed = True
             for rel in list(indexed.keys()):
-                if not _is_image_rel(rel) or _is_input_rel(rel):
+                if not _is_image_rel(rel):
                     indexed.pop(rel, None)
                     changed = True
                     continue

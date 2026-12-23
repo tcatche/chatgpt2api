@@ -15,6 +15,8 @@ export type StoredReferenceImage = {
 export type StoredImage = {
   id: string;
   taskId?: string;
+  batchId?: string;
+  errorCode?: string;
   status?: "loading" | "success" | "error";
   /** 图片文件已在图片管理里删除，不能参与批量重试 */
   removed?: boolean;

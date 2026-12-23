@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps } from "react";
 import {
+  ArrowDownWideNarrow,
   Ban,
   CheckCircle2,
   ChevronLeft,
@@ -92,13 +93,6 @@ const metricCards = [
   { key: "quota", label: "剩余额度", color: "text-blue-500", icon: RefreshCw },
 ] as const;
 
-function formatCompact(value: number) {
-  if (value >= 1000) {
-    return `${(value / 1000).toFixed(1)}k`;
-  }
-  return String(value);
-}
-
 function formatQuota(account: Account) {
   return String(Math.max(0, account.quota));
 }
@@ -128,9 +122,9 @@ function formatRestoreAt(value?: string | null) {
   return { absolute, relative };
 }
 
-function formatQuotaSummary(accounts: Account[]) {
+function sumAvailableQuota(accounts: Account[]) {
   const availableAccounts = accounts.filter((account) => account.status === "正常");
-  return formatCompact(availableAccounts.reduce((sum, account) => sum + Math.max(0, account.quota), 0));
+  return availableAccounts.reduce((sum, account) => sum + Math.max(0, account.quota), 0);
 }
 
 function formatAccountTimestamp(value?: string | null) {
@@ -279,6 +273,7 @@ function AccountsPageContent() {
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState<AccountStatus | "all">("all");
+  const [sortByAbnormal, setSortByAbnormal] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState("10");
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
@@ -306,7 +301,7 @@ function AccountsPageContent() {
     email: "",
   });
   const progressRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const [refreshSummary, setRefreshSummary] = useState<Record<string, number | string> | null>(null);
+  const [refreshSummary, setRefreshSummary] = useState<Record<(typeof metricCards)[number]["key"], number> | null>(null);
 
   const loadAccounts = async (silent = false) => {
     if (!silent) {
@@ -355,14 +350,20 @@ function AccountsPageContent() {
 
   const filteredAccounts = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
-    return accounts.filter((account) => {
+    const matched = accounts.filter((account) => {
       const searchMatched =
         normalizedQuery.length === 0 || (account.email ?? "").toLowerCase().includes(normalizedQuery);
       const typeMatched = typeFilter === "all" || displayAccountType(account) === typeFilter;
       const statusMatched = statusFilter === "all" || account.status === statusFilter;
       return searchMatched && typeMatched && statusMatched;
     });
-  }, [accounts, query, statusFilter, typeFilter]);
+    if (!sortByAbnormal) {
+      return matched;
+    }
+    return matched
+      .slice()
+      .sort((a, b) => (b.abnormal_count ?? 0) - (a.abnormal_count ?? 0));
+  }, [accounts, query, sortByAbnormal, statusFilter, typeFilter]);
 
   const pageCount = Math.max(1, Math.ceil(filteredAccounts.length / Number(pageSize)));
   const safePage = Math.min(page, pageCount);
@@ -377,7 +378,7 @@ function AccountsPageContent() {
     const limited = accounts.filter((item) => item.status === "限流").length;
     const abnormal = accounts.filter((item) => item.status === "异常").length;
     const disabled = accounts.filter((item) => item.status === "禁用").length;
-    const quota = formatQuotaSummary(accounts);
+    const quota = sumAvailableQuota(accounts);
 
     return { total, active, limited, abnormal, disabled, quota };
   }, [accounts]);
@@ -472,8 +473,7 @@ function AccountsPageContent() {
     const baseLimited = baseAccountsList.filter((a) => a.status === "限流").length;
     const baseAbnormal = baseAccountsList.filter((a) => a.status === "异常").length;
     const baseDisabled = baseAccountsList.filter((a) => a.status === "禁用").length;
-    const baseNormalAccounts = baseAccountsList.filter((a) => a.status === "正常");
-    const baseQuotaNum = baseNormalAccounts.reduce((s, a) => s + Math.max(0, a.quota), 0);
+    const baseQuota = sumAvailableQuota(baseAccountsList);
 
     // 显示进度条（只显示当前任务，不含分类统计）
     const total = accessTokens.length;
@@ -529,7 +529,7 @@ function AccountsPageContent() {
                 limited: runningLimited,
                 abnormal: runningAbnormal,
                 disabled: runningDisabled,
-                quota: formatCompact(baseQuotaNum + (p.total_quota ?? 0)),
+                quota: baseQuota + (p.total_quota ?? 0),
               });
             }
           } catch (err) {
@@ -986,9 +986,7 @@ function AccountsPageContent() {
                     <Icon className="size-4 text-stone-400" />
                   </div>
                   <div className={cn("text-[1.75rem] font-semibold tracking-tight", item.color)}>
-                    <span className={typeof value === "number" ? "" : "text-[1.1rem]"}>
-                      {typeof value === "number" ? formatCompact(value) : value}
-                    </span>
+                    {value}
                   </div>
                 </CardContent>
               </Card>
@@ -1183,6 +1181,23 @@ function AccountsPageContent() {
                     <th className="w-18 px-4 py-3">在途</th>
                     <th className="w-18 px-4 py-3">成功</th>
                     <th className="w-18 px-4 py-3">失败</th>
+                    <th className="w-24 px-4 py-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSortByAbnormal((prev) => !prev);
+                          setPage(1);
+                        }}
+                        className={cn(
+                          "inline-flex items-center gap-1 transition hover:text-stone-700",
+                          sortByAbnormal && "font-semibold text-rose-600",
+                        )}
+                        title={sortByAbnormal ? "当前按异常次数降序，点击恢复默认排序" : "点击按异常次数从高到低排序"}
+                      >
+                        <span>异常次数</span>
+                        <ArrowDownWideNarrow className="size-3.5" />
+                      </button>
+                    </th>
                     <th className="w-24 px-4 py-3">操作</th>
                   </tr>
                 </thead>
@@ -1343,6 +1358,26 @@ function AccountsPageContent() {
                         </td>
                         <td className="px-4 py-3 text-stone-500">{account.success}</td>
                         <td className="px-4 py-3 text-stone-500">{account.fail}</td>
+                        <td className="px-4 py-3">
+                          {(() => {
+                            const count = account.abnormal_count ?? 0;
+                            return (
+                              <span
+                                className={cn(
+                                  "tabular-nums",
+                                  count >= 3
+                                    ? "font-semibold text-rose-600"
+                                    : count > 0
+                                      ? "font-medium text-amber-600"
+                                      : "text-stone-400",
+                                )}
+                                title={`该邮箱累计进入异常状态 ${count} 次（换新 Token 重新导入不会清零）`}
+                              >
+                                {count}
+                              </span>
+                            );
+                          })()}
+                        </td>
                         <td className="px-4 py-3">
                           <div className="flex items-center gap-1 text-stone-400">
                             <button

@@ -134,6 +134,7 @@ export function ImageComposer({
   const [isDraggingImage, setIsDraggingImage] = useState(false);
   const [isMobileExpanded, setIsMobileExpanded] = useState(false);
   const [sizeMenuPos, setSizeMenuPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+  const composerCardRef = useRef<HTMLDivElement>(null);
   const sizeMenuRef = useRef<HTMLDivElement>(null);
   const sizeMenuBtnRef = useRef<HTMLButtonElement>(null);
   const [textareaHeight, setTextareaHeight] = useState<number>(() => {
@@ -301,28 +302,59 @@ export function ImageComposer({
     void onReferenceImageChange(imageFiles);
   };
 
-  const showMobileExpanded =
-    isMobileExpanded ||
-    Boolean(prompt.trim()) ||
-    referenceImages.length > 0 ||
-    maskImages.length > 0 ||
-    isSizeMenuOpen ||
-    isDraggingImage;
+  // 移动端点击输入区外任意位置自动失焦并折叠回单行胶囊
+  useEffect(() => {
+    if (!isMobileExpanded) {
+      return;
+    }
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      if (typeof window !== "undefined" && window.innerWidth >= 640) {
+        return;
+      }
+      const target = event.target;
+      if (!(target instanceof Element)) {
+        return;
+      }
+      if (
+        composerCardRef.current?.contains(target) ||
+        sizeMenuRef.current?.contains(target) ||
+        target.closest('[data-radix-popper-content-wrapper], [role="dialog"], [data-slot="select-content"], [data-slot="select-trigger"]')
+      ) {
+        return;
+      }
+      setIsSizeMenuOpen(false);
+      setIsMobileExpanded(false);
+      textareaRef.current?.blur();
+    };
+    window.addEventListener("pointerdown", handleOutsidePointerDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", handleOutsidePointerDown, true);
+    };
+  }, [isMobileExpanded, textareaRef]);
+
+  const showMobileExpanded = isMobileExpanded || isSizeMenuOpen || isDraggingImage;
+  const attachmentCount = referenceImages.length + maskImages.length;
 
   const handleComposerSubmit = () => {
     setIsMobileExpanded(false);
+    textareaRef.current?.blur();
     void onSubmit();
   };
 
   return (
     <div className="shrink-0 flex justify-center px-1.5 sm:px-0">
-      <div style={{ width: "min(980px, 100%)" }}>
+      <div ref={composerCardRef} style={{ width: "min(980px, 100%)" }}>
         <p className="mb-1 hidden px-2 text-[11px] leading-5 text-stone-400 dark:text-stone-500 sm:block">
           提示：用 <span className="font-mono text-stone-600 dark:text-stone-300">|||</span> 分隔提示词，可一次生成多个任务
         </p>
 
         {referenceImages.length > 0 ? (
-          <div className="mb-1.5 flex gap-2 overflow-x-auto px-1 pb-1 sm:mb-3 sm:flex-wrap sm:overflow-visible sm:pb-0">
+          <div
+            className={cn(
+              "mb-1.5 gap-2 overflow-x-auto px-1 pb-1 sm:mb-3 sm:flex sm:flex-wrap sm:overflow-visible sm:pb-0",
+              showMobileExpanded ? "flex" : "hidden",
+            )}
+          >
             {referenceImages.map((image, index) => (
               <div key={`${image.name}-${index}`} className="relative size-14 shrink-0 sm:size-16">
                 <button
@@ -407,11 +439,16 @@ export function ImageComposer({
                 <button
                   type="button"
                   onClick={() => setIsMobileExpanded(true)}
-                  className="inline-flex size-7 items-center justify-center rounded-full border border-stone-200 bg-white text-stone-600 transition active:bg-stone-100 dark:border-white/10 dark:bg-white/10 dark:text-stone-200"
+                  className="relative inline-flex size-7 items-center justify-center rounded-full border border-stone-200 bg-white text-stone-600 transition active:bg-stone-100 dark:border-white/10 dark:bg-white/10 dark:text-stone-200"
                   aria-label="展开工具栏"
                   title="展开参考图与参数设置"
                 >
                   <Plus className="size-3.5" />
+                  {attachmentCount > 0 ? (
+                    <span className="absolute -right-1 -top-1 inline-flex min-w-4 items-center justify-center rounded-full bg-stone-900 px-1 text-[9px] font-semibold leading-4 text-white dark:bg-white dark:text-stone-950">
+                      {attachmentCount}
+                    </span>
+                  ) : null}
                 </button>
                 {conversationToolbar}
               </div>
@@ -728,20 +765,19 @@ export function ImageComposer({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5">
-                  {!prompt.trim() && referenceImages.length === 0 && maskImages.length === 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsSizeMenuOpen(false);
-                        setIsMobileExpanded(false);
-                      }}
-                      className="inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-stone-200 bg-white text-stone-500 transition active:bg-stone-100 sm:hidden dark:border-white/10 dark:bg-white/10 dark:text-stone-300"
-                      aria-label="收起输入框"
-                      title="收起输入框"
-                    >
-                      <ChevronDown className="size-4" />
-                    </button>
-                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsSizeMenuOpen(false);
+                      setIsMobileExpanded(false);
+                      textareaRef.current?.blur();
+                    }}
+                    className="inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-stone-200 bg-white text-stone-500 transition active:bg-stone-100 sm:hidden dark:border-white/10 dark:bg-white/10 dark:text-stone-300"
+                    aria-label="收起输入框"
+                    title="收起输入框"
+                  >
+                    <ChevronDown className="size-4" />
+                  </button>
                   <button
                     type="button"
                     onClick={handleComposerSubmit}

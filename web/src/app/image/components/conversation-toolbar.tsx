@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { Download, Ellipsis, ListChecks, LoaderCircle, RotateCcw, Square, Star } from "lucide-react";
+import { Download, Ellipsis, ListChecks, LoaderCircle, RotateCcw, SlidersHorizontal, Square, Star } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -10,6 +10,10 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import type { ImageConversation, ImageTurn } from "@/store/image-conversations";
+
+import { ERROR_LABELS, retryReason, type ErrorReason } from "../image-activity";
+
+const defaultReasons: ErrorReason[] = ["quota_exhausted", "no_available_account", "network_error"];
 
 type ExportOption = {
   key: string;
@@ -179,7 +183,7 @@ export type ConversationToolbarProps = {
   /** 已收藏的图片 url 表，用于统计和重生成收藏图 */
   favoriteUrls?: Record<string, boolean>;
   onBatchRegenerate: (conversationId: string, turnIds: string[]) => void | Promise<void>;
-  onBatchRegenerateErrors: (conversationId: string) => void | Promise<void>;
+  onBatchRegenerateErrors: (conversationId: string, imageIds?: ReadonlySet<string>) => void | Promise<void>;
   onBatchRegenerateFavorites: (conversationId: string) => void | Promise<void>;
   onCancelTasks: (conversationId: string) => void | Promise<void>;
   formatConversationTime: (value: string) => string;
@@ -197,6 +201,8 @@ export const ConversationToolbar = memo(function ConversationToolbar({
   className,
 }: ConversationToolbarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [retryOpen, setRetryOpen] = useState(false);
+  const [reasons, setReasons] = useState<ErrorReason[]>(defaultReasons);
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchSelection, setBatchSelection] = useState<string[]>([]);
   const [batchQuery, setBatchQuery] = useState("");
@@ -249,7 +255,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
           nextActiveImageCount += 1;
         } else if (image.status === "error") {
           turnHasError = true;
-          if (hasPrompt && !image.removed) {
+          if (retryReason(turn, image)) {
             nextErrorImageCount += 1;
           }
         } else if (image.status === "success" && hasPrompt && favoriteUrls[image.url ?? ""]) {
@@ -276,6 +282,21 @@ export const ConversationToolbar = memo(function ConversationToolbar({
     };
   }, [conversation, favoriteUrls]);
 
+  const failureGroups = useMemo(() => {
+    const groups = new Map<ErrorReason, string[]>();
+    for (const turn of conversation?.turns ?? []) {
+      for (const image of turn.images) {
+        const reason = retryReason(turn, image);
+        if (!reason) continue;
+        const ids = groups.get(reason) ?? [];
+        ids.push(image.id);
+        groups.set(reason, ids);
+      }
+    }
+    return groups;
+  }, [conversation]);
+  const selectedFailures = new Set(reasons.flatMap((reason) => failureGroups.get(reason) ?? []));
+
   if (!conversation) {
     return null;
   }
@@ -298,12 +319,13 @@ export const ConversationToolbar = memo(function ConversationToolbar({
     setMenuOpen(false);
   };
 
-  const handleBatchRegenerateErrors = async () => {
+  const handleBatchRegenerateErrors = async (imageIds?: ReadonlySet<string>) => {
     if (batchLockRef.current || errorImageCount === 0) return;
     batchLockRef.current = true;
     setBatchSubmitting(true);
     try {
-      await onBatchRegenerateErrors(conversation.id);
+      await onBatchRegenerateErrors(conversation.id, imageIds);
+      setRetryOpen(false);
       setMenuOpen(false);
       setBatchOpen(false);
       setBatchSelection([]);
@@ -432,6 +454,22 @@ export const ConversationToolbar = memo(function ConversationToolbar({
           </button>
           <button
             type="button"
+            disabled={errorImageCount === 0 || batchSubmitting}
+            onClick={() => {
+              setMenuOpen(false);
+              setReasons(defaultReasons);
+              setRetryOpen(true);
+            }}
+            className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-stone-100 disabled:opacity-45 disabled:hover:bg-transparent"
+          >
+            <SlidersHorizontal className="mt-0.5 size-3.5 text-stone-500" />
+            <span>
+              <span className="block text-xs font-medium">按失败原因重试…</span>
+              <span className="mt-0.5 block text-[11px] text-stone-400">多选失败原因，确认张数后重新提交</span>
+            </span>
+          </button>
+          <button
+            type="button"
             disabled={favoriteImageCount === 0 || batchSubmitting}
             onClick={() => void handleBatchRegenerateFavorites()}
             className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
@@ -501,6 +539,43 @@ export const ConversationToolbar = memo(function ConversationToolbar({
           })}
         </PopoverContent>
       </Popover>
+
+      <Dialog open={retryOpen} onOpenChange={setRetryOpen}>
+        <DialogContent className="w-[min(94vw,420px)] rounded-2xl">
+          <DialogHeader>
+            <DialogTitle>按失败原因重试</DialogTitle>
+          </DialogHeader>
+          <div className="max-h-[48dvh] space-y-1 overflow-y-auto">
+            {(Object.keys(ERROR_LABELS) as ErrorReason[]).map((reason) => {
+              const count = failureGroups.get(reason)?.length;
+              if (!count) return null;
+              return (
+                <label key={reason} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-sm hover:bg-stone-100 dark:hover:bg-white/5">
+                  <Checkbox
+                    checked={reasons.includes(reason)}
+                    onCheckedChange={(checked) => setReasons((prev) =>
+                      checked ? [...prev, reason] : prev.filter((key) => key !== reason),
+                    )}
+                  />
+                  {ERROR_LABELS[reason]}
+                  <span className="ml-auto text-xs text-stone-500 tabular-nums">{count} 张</span>
+                </label>
+              );
+            })}
+            {failureGroups.size === 0 ? <p className="text-sm text-stone-500">没有可重试的图片</p> : null}
+          </div>
+          <p className="text-xs leading-5 text-stone-500">
+            仅重新提交当前会话中勾选的失败图片，会消耗额度。
+            {failureGroups.has("timeout") ? "超时任务可能仍在生成，重新提交可能会重复出图。" : null}
+          </p>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRetryOpen(false)}>取消</Button>
+            <Button disabled={!selectedFailures.size || batchSubmitting} onClick={() => void handleBatchRegenerateErrors(selectedFailures)}>
+              确认重试 {selectedFailures.size} 张
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog
         open={batchOpen}

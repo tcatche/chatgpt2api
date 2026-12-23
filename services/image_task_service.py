@@ -14,6 +14,7 @@ from fastapi import HTTPException
 
 from services.config import DATA_DIR, config
 from services.content_filter import check_request, request_text
+from services.image_errors import image_error_code
 from services.image_sqlite_store import ImageSQLiteStore, get_image_sqlite_store, is_sqlite_image_store
 from services.image_storage_service import image_storage_service
 from services.log_service import LOG_TYPE_CALL, log_service
@@ -112,6 +113,7 @@ def _public_task(task: dict[str, Any]) -> dict[str, Any]:
         item["usage"] = task.get("usage")
     if task.get("error"):
         item["error"] = task.get("error")
+        item["error_code"] = task.get("error_code") or image_error_code(item["error"])
     if task.get("progress"):
         item["progress"] = task.get("progress")
     if task.get("duration_ms") is not None:
@@ -400,6 +402,7 @@ class ImageTaskService:
                     **task,
                     "status": TASK_STATUS_ERROR,
                     "error": TASK_CANCELLED_MESSAGE,
+                    "error_code": "cancelled",
                     "data": [],
                     "cancelled": True,
                     "updated_at": now,
@@ -684,6 +687,8 @@ class ImageTaskService:
             task = self._tasks.get(key)
             if task is None:
                 return
+            if "error" in updates:
+                updates["error_code"] = image_error_code(updates["error"]) if updates["error"] else ""
             next_task = {
                 **task,
                 **updates,
@@ -749,6 +754,7 @@ class ImageTaskService:
             error = _clean(item.get("error"))
             if error:
                 task["error"] = error
+                task["error_code"] = _clean(item.get("error_code")) or image_error_code(error)
             conversation_id = _clean(item.get("conversation_id"))
             if conversation_id:
                 task["conversation_id"] = conversation_id
@@ -839,6 +845,7 @@ class ImageTaskService:
                 **task,
                 "status": TASK_STATUS_RUNNING,
                 "error": "",
+                "error_code": "",
                 "cancelled": False,
                 "updated_at": _now_iso(),
                 "updated_ts": time.time(),

@@ -153,6 +153,19 @@ class ImageStorageServiceTests(unittest.TestCase):
         self.assertIn(normal.rel, rels)
         self.assertNotIn(stored_input.rel, rels)
 
+    def test_only_referenced_inputs_are_visible_after_index_sync(self):
+        service = self.service()
+        stored = service.save_input(png_bytes(), "http://app.test")
+        mask = service.save_input(png_bytes(), "http://app.test", extension=".webp")
+        service._save_index({})
+        service.sync_index_from_disk()
+        self.assertEqual(service.list_items(""), [])
+        self.assertEqual(service.list_items_fast(""), [])
+        visible = service.list_items_fast("", reference_paths={stored.rel})
+        self.assertEqual([item["rel"] for item in visible], [stored.rel])
+        self.assertEqual(visible[0]["date"], "-".join(stored.rel.split("/")[1:4]))
+        self.assertNotIn(mask.rel, [item["rel"] for item in visible])
+
     def test_webp_output_converts_result_images(self):
         self.mock_config.image_webp_output = True
 

@@ -43,6 +43,7 @@ export type Account = {
   last_token_refresh_error?: string | null;
   last_token_refresh_error_at?: string | null;
   invalid_count?: number;
+  abnormal_count?: number;
   last_invalid_at?: string | null;
   created_at?: string | null;
   proxy?: string | null;
@@ -274,7 +275,21 @@ export type BackupDetail = {
   }>;
 };
 
+export type ImageSource = {
+  conversation_id: string;
+  title: string;
+  turn_id: string;
+  turn_number: number;
+  kind: "result" | "reference";
+  image_id: string;
+};
+
+export function fetchImageSources(path: string) {
+  return httpRequest<{ items: ImageSource[] }>(`/api/images/sources?path=${encodeURIComponent(path)}`);
+}
+
 export type ManagedImage = {
+  is_reference?: boolean;
   rel: string;
   path?: string;
   name: string;
@@ -324,6 +339,7 @@ export type ImageTask = {
   conversation_id?: string;
   data?: Array<{ b64_json?: string; url?: string; revised_prompt?: string }>;
   error?: string;
+  error_code?: string;
   progress?: string;
   elapsed_secs?: number;
   duration_ms?: number;
@@ -713,6 +729,7 @@ export function getBackupDownloadUrl(key: string) {
 }
 
 export async function fetchManagedImages(filters: {
+  kind?: "reference" | "generated" | "";
   start_date?: string;
   end_date?: string;
   conversation_id?: string;
@@ -724,6 +741,7 @@ export async function fetchManagedImages(filters: {
   if (filters.start_date) params.set("start_date", filters.start_date);
   if (filters.end_date) params.set("end_date", filters.end_date);
   if (filters.conversation_id) params.set("conversation_id", filters.conversation_id);
+  if (filters.kind) params.set("kind", filters.kind);
   if (filters.tags && filters.tags.length > 0) params.set("tags", filters.tags.join(","));
   if (filters.page != null) params.set("page", String(filters.page));
   if (filters.page_size != null) params.set("page_size", String(filters.page_size));
@@ -743,7 +761,7 @@ export async function fetchManagedImages(filters: {
 }
 
 export async function deleteManagedImages(body: { paths?: string[]; start_date?: string; end_date?: string; all_matching?: boolean; conversation_id?: string }) {
-  return httpRequest<{ removed: number }>("/api/images/delete", { method: "POST", body });
+  return httpRequest<{ removed: number; protected?: number }>("/api/images/delete", { method: "POST", body });
 }
 
 export async function downloadImages(paths: string[]) {

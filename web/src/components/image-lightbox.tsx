@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, ImageOff, Star, Trash2, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, ImageOff, Route, Star, Trash2, X } from "lucide-react";
 
 import { useCachedImageSource } from "@/hooks/use-cached-image-source";
 import { resolveCachedImage } from "@/lib/image-cache";
@@ -31,6 +31,7 @@ type ImageLightboxProps = {
   groupLabel?: string;
   /** 当前这张图是否已收藏；不传则不显示收藏按钮 */
   isFavorite?: (index: number) => boolean;
+  onViewSource?: (index: number) => void;
   onToggleFavorite?: (index: number) => void;
   /** 请求删除当前这张图；不传则不显示删除按钮 */
   onRequestDelete?: (index: number) => void;
@@ -115,6 +116,7 @@ export function ImageLightbox({
   groupLabel,
   isFavorite,
   onToggleFavorite,
+  onViewSource,
   onRequestDelete,
 }: ImageLightboxProps) {
   const gestureRef = useRef<TouchGesture | null>(null);
@@ -516,6 +518,17 @@ export function ImageLightbox({
           )}
 
           <div className="absolute bottom-[calc(env(safe-area-inset-bottom)+1rem)] left-1/2 z-20 flex -translate-x-1/2 items-center gap-2">
+              {onViewSource ? (
+                <button
+                  type="button"
+                  onClick={() => onViewSource(currentIndex)}
+                  className="inline-flex size-11 items-center justify-center rounded-full bg-black/60 text-white/90 shadow-lg transition hover:bg-black/75"
+                  aria-label="查看来源"
+                  title="查看来源"
+                >
+                  <Route className="size-5" />
+                </button>
+              ) : null}
               {onToggleFavorite ? (
                 <button
                   type="button"

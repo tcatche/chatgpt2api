@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Copy, Download, ImageIcon, LoaderCircle, Maximize2, MessagesSquare, Plus, RefreshCw, Search, Star, Tag, Trash2, X } from "lucide-react";
+import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Copy, Download, ImageIcon, LoaderCircle, Maximize2, MessagesSquare, Plus, RefreshCw, Route, Search, Star, Tag, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { ConversationFilter, UNLINKED_CONVERSATION_ID, conversationDisplayLabel } from "@/app/image-manager/components/conversation-filter";
@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { compressAllImages, deleteImageTag, deleteManagedImages, deleteToTarget, downloadImages, downloadSingleImage, fetchImageStorage, fetchImageTags, fetchManagedImages, setImageFavorite, setImageTags, type ImageStorageStats, type ManagedImage, type ManagedImageConversation } from "@/lib/api";
+import { compressAllImages, deleteImageTag, deleteManagedImages, deleteToTarget, downloadImages, downloadSingleImage, fetchImageSources, fetchImageStorage, fetchImageTags, fetchManagedImages, setImageFavorite, setImageTags, type ImageSource, type ImageStorageStats, type ManagedImage, type ManagedImageConversation } from "@/lib/api";
 import { useAuthGuard } from "@/lib/use-auth-guard";
 import { cn } from "@/lib/utils";
 
@@ -113,13 +113,56 @@ function useLongPress(onLongPress: () => void, ms = LONG_PRESS_MS) {
   };
 }
 
+function showDeleteResult(result: { removed: number; protected?: number }) {
+  const message = `已删除 ${result.removed} 张图片`;
+  if (result.protected) {
+    toast.message(`${message}，已跳过 ${result.protected} 张参考图、遮罩或共用图片`);
+  } else {
+    toast.success(message);
+  }
+}
+
+type ImageKind = "" | "reference" | "generated";
+type ManagerView = {
+  startDate: string;
+  endDate: string;
+  selectedConversationId: string;
+  selectedTags: string[];
+  kind: ImageKind;
+  page: number;
+};
+
 function ImageManagerContent() {
+  // 仅保存当前历史条目，浏览器返回时恢复，不影响另一次打开图片管理。
+  const [previous] = useState<ManagerView | undefined>(() =>
+    typeof window === "undefined" ? undefined : window.history.state?.imageManagerView,
+  );
+  const [kind, setKind] = useState<ImageKind>(previous?.kind ?? "");
+  const [sourceImage, setSourceImage] = useState<ManagedImage | null>(null);
+  const [sources, setSources] = useState<ImageSource[] | null>(null);
+  const sourceRequest = useRef(0);
+
+  const showSources = async (image: ManagedImage) => {
+    const seq = ++sourceRequest.current;
+    setLightboxOpen(false);
+    setSourceImage(image);
+    setSources(null);
+    try {
+      const data = await fetchImageSources(image.path || image.rel);
+      if (seq === sourceRequest.current) setSources(data.items);
+    } catch (error) {
+      if (seq !== sourceRequest.current) return;
+      setSourceImage(null);
+      toast.error(error instanceof Error ? error.message : "读取图片来源失败");
+    }
+  };
+
   const [items, setItems] = useState<ManagedImage[]>([]);
-  const [startDate, setStartDate] = useState("");
-  const [endDate, setEndDate] = useState("");
+  const [startDate, setStartDate] = useState(previous?.startDate ?? "");
+  const [endDate, setEndDate] = useState(previous?.endDate ?? "");
   const [lightboxIndex, setLightboxIndex] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(previous?.page ?? 1);
   const [pageSize, setPageSize] = useState<number>(12);
   const [totalCount, setTotalCount] = useState(0);
   const [unfilteredTotalCount, setUnfilteredTotalCount] = useState(0);
@@ -172,8 +215,8 @@ function ImageManagerContent() {
       // 写入失败只影响下次打开时的记忆
     }
   };
-  const [selectedTags, setSelectedTags] = useState<string[]>([]);
-  const [selectedConversationId, setSelectedConversationId] = useState("");
+  const [selectedTags, setSelectedTags] = useState<string[]>(previous?.selectedTags ?? []);
+  const [selectedConversationId, setSelectedConversationId] = useState(previous?.selectedConversationId ?? "");
   const [conversations, setConversations] = useState<ManagedImageConversation[]>([]);
   const [unlinkedCount, setUnlinkedCount] = useState(0);
   const [unlinkedTotal, setUnlinkedTotal] = useState(0);
@@ -231,6 +274,7 @@ function ImageManagerContent() {
           end_date: endDate,
           conversation_id: selectedConversationId,
           tags: selectedTags,
+          kind,
           page: requestedPage,
           page_size: pageSize,
         }),
@@ -259,7 +303,7 @@ function ImageManagerContent() {
         setIsLoading(false);
       }
     }
-  }, [startDate, endDate, selectedConversationId, selectedTags, page, pageSize]);
+  }, [startDate, endDate, selectedConversationId, selectedTags, kind, page, pageSize]);
 
   const handleToggleSelectAllMatching = useCallback(async (checked: boolean) => {
     if (!checked) {
@@ -274,6 +318,7 @@ function ImageManagerContent() {
         end_date: endDate,
         conversation_id: selectedConversationId,
         tags: selectedTags,
+        kind,
       });
       setSelectedPaths(data.items.map(imageKey));
     } catch (error) {
@@ -281,7 +326,7 @@ function ImageManagerContent() {
     } finally {
       setIsSelectingAll(false);
     }
-  }, [totalCount, isSelectingAll, startDate, endDate, selectedConversationId, selectedTags]);
+  }, [totalCount, isSelectingAll, startDate, endDate, selectedConversationId, selectedTags, kind]);
 
   const handleExportFilteredUrls = useCallback(async () => {
     if (totalCount === 0 || isExportingUrls) return;
@@ -292,6 +337,7 @@ function ImageManagerContent() {
         end_date: endDate,
         conversation_id: selectedConversationId,
         tags: selectedTags,
+        kind,
       });
       const urls = data.items.flatMap((item) => (item.url ? [item.url] : []));
       downloadUrlList(urls, "图片管理-筛选结果");
@@ -300,7 +346,7 @@ function ImageManagerContent() {
     } finally {
       setIsExportingUrls(false);
     }
-  }, [totalCount, isExportingUrls, startDate, endDate, selectedConversationId, selectedTags]);
+  }, [totalCount, isExportingUrls, startDate, endDate, selectedConversationId, selectedTags, kind]);
 
   const closeDialog = useCallback(() => {
     setDialogVisible(false);
@@ -308,6 +354,10 @@ function ImageManagerContent() {
   }, []);
 
   const openDeleteDialog = useCallback((item: ManagedImage) => {
+    if (item.is_reference) {
+      toast.message("图片仍被用作参考图，请先通过「查看来源」确认引用它的轮次");
+      return;
+    }
     deleteTargetRef.current = item;
     setDeleteTarget(item);
     setDialogVisible(true);
@@ -324,7 +374,8 @@ function ImageManagerContent() {
     setSelectedPaths((prev) => prev.filter((p) => p !== imageKey(target)));
     closeDialog();
     try {
-      await deleteManagedImages({ paths: [target.rel] });
+      const result = await deleteManagedImages({ paths: [target.rel] });
+      if (result.protected) throw new Error("图片仍被用作参考图、遮罩或由多个会话共用，已保留原图");
       toast.success("图片已删除");
       setTotalCount((prev) => Math.max(0, prev - 1));
       setUnfilteredTotalCount((prev) => Math.max(0, prev - 1));
@@ -367,6 +418,10 @@ function ImageManagerContent() {
   const handleAddTag = (item: ManagedImage) => {
     const tag = tagInput.trim();
     if (!tag) return;
+    if (tag === "参考图" || tag === "生成图") {
+      toast.message("这是系统自动识别的图片分类");
+      return;
+    }
     const current = item.tags ?? [];
     if (current.includes(tag)) {
       toast.error("标签已存在");
@@ -441,6 +496,7 @@ function ImageManagerContent() {
   }, []);
 
   const clearFilters = () => {
+    setKind("");
     setStartDate("");
     setEndDate("");
     setSelectedTags([]);
@@ -463,7 +519,7 @@ function ImageManagerContent() {
       const data = deleteMode === "byConversation"
         ? await deleteManagedImages({ conversation_id: deleteConversationId })
         : await deleteManagedImages({ paths: selectedPaths });
-      toast.success(`已删除 ${data.removed} 张图片`);
+      showDeleteResult(data);
       const resetConversationFilter =
         deleteMode === "byConversation" && selectedConversationId === deleteConversationId;
       setDeleteMode(null);
@@ -501,10 +557,19 @@ function ImageManagerContent() {
     await downloadSingleImage(item.rel);
   };
 
+  const filterKey = JSON.stringify([startDate, endDate, selectedConversationId, selectedTags, kind]);
+  const lastFilter = useRef(filterKey);
   useEffect(() => {
+    if (lastFilter.current === filterKey) return;
+    lastFilter.current = filterKey;
     setSelectedPaths([]);
     setPage(1);
-  }, [startDate, endDate, selectedConversationId, selectedTags]);
+  }, [filterKey]);
+
+  const rememberView = () => {
+    const imageManagerView: ManagerView = { startDate, endDate, selectedConversationId, selectedTags, kind, page };
+    window.history.replaceState({ ...window.history.state, imageManagerView }, "");
+  };
 
   useEffect(() => {
     void loadImages(page);
@@ -581,6 +646,19 @@ function ImageManagerContent() {
             </button>
           ) : null}
         </span>
+        {(["reference", "generated"] as const).map((value) => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={kind === value}
+            onClick={() => setKind(kind === value ? "" : value)}
+          >
+            <Badge variant={kind === value ? "default" : "outline"} className="cursor-pointer rounded-md">
+              <ImageIcon className="mr-1 size-3" />
+              {value === "reference" ? "参考图" : "生成图"}
+            </Badge>
+          </button>
+        ))}
         {allTags.filter((tag) => tag !== FAVORITE_TAG).map((tag) => {
             const isPressing = pressingTag === tag;
             return (
@@ -612,8 +690,8 @@ function ImageManagerContent() {
               </span>
             );
           })}
-          {selectedTags.length > 0 ? (
-            <button type="button" onClick={() => setSelectedTags([])}>
+          {kind || selectedTags.length > 0 ? (
+            <button type="button" onClick={() => { setSelectedTags([]); setKind(""); }}>
               <Badge variant="secondary" className="cursor-pointer rounded-md">
                 <X className="mr-0.5 size-3" />
                 清除
@@ -726,7 +804,7 @@ function ImageManagerContent() {
                 try {
                   setIsDeleting(true);
                   const r = await deleteManagedImages({ end_date: deleteStartDate, all_matching: true });
-                  toast.success(`已删除 ${r.removed} 张图片`);
+                  showDeleteResult(r);
                   setDeleteMode(null);
                   void loadStorage();
                   void loadImages();
@@ -782,7 +860,7 @@ function ImageManagerContent() {
             <div className="flex flex-wrap items-center gap-3 text-sm text-stone-600">
               <ImageIcon className="size-4" />
               共 {totalCount} 张
-              {selectedTags.length > 0 ? <span className="text-stone-400">（筛选自 {unfilteredTotalCount} 张）</span> : null}
+              {kind || selectedTags.length > 0 ? <span className="text-stone-400">（筛选自 {unfilteredTotalCount} 张）</span> : null}
               <label className="flex items-center gap-2">
                 <Checkbox className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={currentPageSelected} onCheckedChange={(checked) => togglePaths(currentRows.map(imageKey), Boolean(checked))} />
                 本页全选
@@ -866,25 +944,37 @@ function ImageManagerContent() {
                   </button>
                 </div>
                 <div className="mt-3 space-y-2 text-xs text-stone-500">
-                  {item.conversation_id ? (
+                  <div className="flex items-center justify-between gap-1">
+                    <div className="min-w-0">
+                      {item.conversation_id ? (
+                        <button
+                          type="button"
+                          className="flex w-full items-center gap-1 text-[11px] text-stone-500 transition hover:text-stone-900"
+                          title={`按会话筛选：${item.conversation_title || item.conversation_id}`}
+                          onClick={() => {
+                            setSelectedConversationId(item.conversation_id || "");
+                            setPage(1);
+                          }}
+                        >
+                          <MessagesSquare className="size-3 shrink-0" />
+                          <span className="truncate">{item.conversation_title || "未命名会话"}</span>
+                        </button>
+                      ) : (
+                        <span className="flex w-full items-center gap-1 text-[11px] text-stone-400">
+                          <MessagesSquare className="size-3 shrink-0" />
+                          {item.is_reference ? "参考图" : "未关联会话"}
+                        </span>
+                      )}
+                    </div>
                     <button
                       type="button"
-                      className="flex w-full items-center gap-1 text-[11px] text-stone-500 transition hover:text-stone-900"
-                      title={`按会话筛选：${item.conversation_title || item.conversation_id}`}
-                      onClick={() => {
-                        setSelectedConversationId(item.conversation_id || "");
-                        setPage(1);
-                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md px-1 py-0.5 text-[11px] text-stone-500 hover:bg-stone-100 hover:text-stone-900"
+                      onClick={() => void showSources(item)}
+                      title="查看来源"
                     >
-                      <MessagesSquare className="size-3 shrink-0" />
-                      <span className="truncate">{item.conversation_title || "未命名会话"}</span>
+                      <Route className="size-3" /> 查看来源
                     </button>
-                  ) : (
-                    <span className="flex w-full items-center gap-1 text-[11px] text-stone-400">
-                      <MessagesSquare className="size-3 shrink-0" />
-                      未关联会话
-                    </span>
-                  )}
+                  </div>
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1 font-medium text-stone-700">
                       <CalendarDays className="size-3.5" />
@@ -919,6 +1009,11 @@ function ImageManagerContent() {
                     <span>{item.width && item.height ? `${item.width} x ${item.height}` : "-"}</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1">
+                    {item.is_reference ? (
+                      <Badge variant="outline" className="rounded-md border-sky-200 bg-sky-50 py-0 text-[10px] text-sky-700">
+                        参考图
+                      </Badge>
+                    ) : null}
                     {(item.tags ?? []).map((tag) => (
                       <Badge key={tag} variant="secondary" className="gap-0.5 rounded-md py-0 pr-0.5 text-[10px]">
                         {tag}
@@ -1151,18 +1246,61 @@ function ImageManagerContent() {
           const item = currentRows[index];
           if (item) handleToggleFavorite(item);
         }}
+        onViewSource={(index) => {
+          const item = currentRows[index];
+          if (item) void showSources(item);
+        }}
         onRequestDelete={(index) => {
           const item = currentRows[index];
           if (item) openDeleteDialog(item);
         }}
       />
+      <Dialog open={Boolean(sourceImage)} onOpenChange={(open) => {
+        if (!open) {
+          sourceRequest.current += 1;
+          setSourceImage(null);
+        }
+      }}>
+        <DialogContent className="w-[min(94vw,460px)] rounded-2xl">
+          <DialogHeader>
+            <DialogTitle>图片来源</DialogTitle>
+          </DialogHeader>
+          <div className="max-h-[60dvh] space-y-2 overflow-y-auto">
+            {sources === null ? <LoaderCircle className="mx-auto size-5 animate-spin" /> : null}
+            {sources?.length === 0 ? (
+              <p className="py-4 text-sm text-stone-500">当前账号没有可查看的来源会话。</p>
+            ) : null}
+            {sources?.map((source) => {
+              const params = new URLSearchParams({
+                conversation: source.conversation_id,
+                turn: source.turn_id,
+                kind: source.kind,
+                image: source.image_id,
+              });
+              return (
+                <a
+                  key={params.toString()}
+                  href={`/image?${params}`}
+                  onClick={rememberView}
+                  className="flex items-center gap-2 rounded-xl border border-stone-200 px-3 py-2.5 text-sm hover:bg-stone-50 dark:border-white/10 dark:hover:bg-white/5"
+                >
+                  <Badge variant="secondary">{source.kind === "result" ? "生成于" : "用作参考图"}</Badge>
+                  <span className="min-w-0 flex-1 truncate">{source.title || "未命名会话"}</span>
+                  <span className="shrink-0 text-xs text-stone-500">第 {source.turn_number} 轮</span>
+                  <ChevronRight className="size-4" />
+                </a>
+              );
+            })}
+          </div>
+        </DialogContent>
+      </Dialog>
       <Dialog open={deleteMode === "selected"} onOpenChange={(open) => (!open ? setDeleteMode(null) : null)}>
         <DialogContent showCloseButton={false} className="rounded-2xl p-6">
           <DialogHeader className="gap-2">
             <DialogTitle>删除所选图片</DialogTitle>
           </DialogHeader>
           <p className="text-sm text-stone-600">
-            确认删除 {selectedCount} 张图片吗？删除后无法恢复。
+            确认删除 {selectedCount} 张图片吗？仍在使用的参考图、遮罩和共用图片会跳过。删除后无法恢复。
           </p>
           <DialogFooter>
             <Button variant="outline" className="rounded-xl" onClick={() => setDeleteMode(null)} disabled={isDeleting}>

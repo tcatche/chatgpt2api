@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 from services.config import config
 from services.image_task_service import ImageTaskService
+from services.image_errors import image_error_code
 
 
 OWNER = {"id": "owner-1", "name": "Owner", "role": "admin"}
@@ -48,6 +49,21 @@ class ImageTaskServiceTests(unittest.TestCase):
             edit_handler=handler or (lambda _payload: {"data": [{"url": "http://example.test/edit.png"}]}),
             retention_days_getter=lambda: 30,
         )
+
+    def test_retry_error_codes(self):
+        for message, expected in [
+            ("no available plus image quota (tried 2 tokens)", "quota_exhausted"),
+            ("额度不足", "quota_exhausted"),
+            ("号池中没有可用账号或所有账号均被限流", "no_available_account"),
+            ("ChatGPT 生图超时，可能被限流", "timeout"),
+            ("请求失败 429", "rate_limited"),
+            ("Connection reset by peer", "network_error"),
+            ("未找到参考图", "reference_error"),
+            ("已取消", "cancelled"),
+            ("其他异常", "unknown"),
+        ]:
+            with self.subTest(message=message):
+                self.assertEqual(image_error_code(message), expected)
 
     def test_duplicate_submit_uses_existing_task(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -231,6 +247,7 @@ class ImageTaskServiceTests(unittest.TestCase):
             task = wait_for_task(service, OWNER, "batch-review", "error")
 
         self.assertEqual(task["error"], "检测到敏感词")
+        self.assertEqual(task["error_code"], "content_rejected")
         self.assertEqual(called, [])
 
     def test_progress_and_running_updates_skip_persist(self):

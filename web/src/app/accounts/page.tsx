@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps } from "react";
 import {
   ArrowDownWideNarrow,
@@ -436,6 +436,10 @@ function AccountsPageContent() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshingTokens, setRefreshingTokens] = useState<Set<string>>(new Set());
   const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteRequest, setDeleteRequest] = useState<{
+    scope: "single" | "selected" | "abnormal";
+    tokens: string[];
+  } | null>(null);
   const [isUpdating, setIsUpdating] = useState(false);
   const [isRelogining, setIsRelogining] = useState(false);
   const [progress, setProgress] = useState<{
@@ -562,8 +566,21 @@ function AccountsPageContent() {
 
   const selectedTokens = useMemo(() => {
     const selectedSet = new Set(selectedIds);
-    return accounts.filter((item) => selectedSet.has(item.access_token)).map((item) => item.access_token);
-  }, [accounts, selectedIds]);
+    return filteredAccounts.filter((item) => selectedSet.has(item.access_token)).map((item) => item.access_token);
+  }, [filteredAccounts, selectedIds]);
+
+  useLayoutEffect(() => {
+    setSelectedIds([]);
+    setDeleteRequest(null);
+  }, [query, typeFilter, statusFilter]);
+
+  useEffect(() => {
+    // 恢复时间窗口和账号状态也会在没有手动切换筛选时改变。
+    if (selectedTokens.length >= selectedIds.length) return;
+    const stillVisible = new Set(selectedTokens);
+    // 只从最新选择中移除失效项，不能把切换筛选时已清空的选择写回。
+    setSelectedIds((prev) => prev.filter((token) => stillVisible.has(token)));
+  }, [selectedTokens, selectedIds.length]);
 
   const abnormalTokens = useMemo(() => {
     return accounts.filter((item) => item.status === "异常").map((item) => item.access_token);
@@ -583,15 +600,22 @@ function AccountsPageContent() {
     return items;
   }, [pageCount, safePage]);
 
-  const handleDeleteTokens = async (tokens: string[]) => {
-    if (tokens.length === 0) {
-      toast.error("请先选择要删除的账户");
+  const confirmDelete = async () => {
+    if (!deleteRequest || isDeleting) return;
+    const { scope, tokens } = deleteRequest;
+    const eligible = new Set(scope === "abnormal" ? abnormalTokens
+      : scope === "selected" ? selectedTokens : filteredAccounts.map((item) => item.access_token));
+    if (!tokens.length || tokens.some((token) => !eligible.has(token)) ||
+        (scope !== "single" && tokens.length !== eligible.size)) {
+      setDeleteRequest(null);
+      toast.error("账户列表已变化，请重新确认删除范围");
       return;
     }
 
     setIsDeleting(true);
     try {
       const data = await deleteAccounts(tokens);
+      setDeleteRequest(null);
       setAccounts(data.items);
       setSelectedIds((prev) => prev.filter((id) => data.items.some((item) => item.access_token === id)));
       toast.success(`删除 ${data.removed ?? 0} 个账户`);
@@ -1084,6 +1108,32 @@ function AccountsPageContent() {
         </div>
       )}
 
+      <Dialog open={Boolean(deleteRequest)} onOpenChange={(open) => { if (!open && !isDeleting) setDeleteRequest(null); }}>
+        <DialogContent showCloseButton={false} className="rounded-2xl p-6">
+          <DialogHeader>
+            <DialogTitle>{deleteRequest?.scope === "abnormal" ? "移除全池异常账号" : "确认删除账户"}</DialogTitle>
+            <DialogDescription>
+              {deleteRequest?.scope === "abnormal"
+                ? "将删除整个号池中的异常账户，包含当前筛选范围外的账户。"
+                : deleteRequest?.scope === "selected" ? "将删除当前筛选下所有已勾选的账户，包含其他分页。" : "将删除此账户。"}
+              共 {deleteRequest?.tokens.length} 个，删除后无法撤销。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="break-all text-sm text-stone-600">
+            {deleteRequest?.tokens.slice(0, 3).map((token) =>
+              accounts.find((item) => item.access_token === token)?.email || "（无邮箱）"
+            ).join("、")}
+            {(deleteRequest?.tokens.length ?? 0) > 3 ? "…" : ""}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" disabled={isDeleting} onClick={() => setDeleteRequest(null)}>取消</Button>
+            <Button className="bg-rose-600 text-white hover:bg-rose-700" disabled={isDeleting} onClick={() => void confirmDelete()}>
+              {isDeleting ? "删除中…" : "确认删除"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={Boolean(editingAccount)} onOpenChange={(open) => (!open ? setEditingAccount(null) : null)}>
         <DialogContent showCloseButton={false} className="rounded-2xl p-6">
           <DialogHeader className="gap-2">
@@ -1367,24 +1417,24 @@ function AccountsPageContent() {
                 <Button
                   variant="ghost"
                   className="h-8 rounded-lg px-3 text-rose-500 hover:bg-rose-50 hover:text-rose-600"
-                  onClick={() => void handleDeleteTokens(abnormalTokens)}
+                  onClick={() => setDeleteRequest({ scope: "abnormal", tokens: abnormalTokens })}
                   disabled={abnormalTokens.length === 0 || isDeleting}
                 >
                   {isDeleting ? <LoaderCircle className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
-                  移除异常账号
+                  移除异常账号（全池 {abnormalTokens.length}）
                 </Button>
                 <Button
                   variant="ghost"
                   className="h-8 rounded-lg px-3 text-rose-500 hover:bg-rose-50 hover:text-rose-600"
-                  onClick={() => void handleDeleteTokens(selectedTokens)}
+                  onClick={() => setDeleteRequest({ scope: "selected", tokens: selectedTokens })}
                   disabled={selectedTokens.length === 0 || isDeleting}
                 >
                   {isDeleting ? <LoaderCircle className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
                   删除所选
                 </Button>
-                {selectedIds.length > 0 ? (
+                {selectedTokens.length > 0 ? (
                   <span className="rounded-lg bg-stone-100 px-2.5 py-1 text-xs font-medium text-stone-600">
-                    已选择 {selectedIds.length} 项
+                    已选择 {selectedTokens.length} 项
                   </span>
                 ) : null}
               </div>
@@ -1629,7 +1679,7 @@ function AccountsPageContent() {
                             <button
                               type="button"
                               className="rounded-lg p-2 transition hover:bg-rose-50 hover:text-rose-500"
-                              onClick={() => void handleDeleteTokens([account.access_token])}
+                              onClick={() => setDeleteRequest({ scope: "single", tokens: [account.access_token] })}
                               disabled={isDeleting}
                             >
                               <Trash2 className="size-4" />

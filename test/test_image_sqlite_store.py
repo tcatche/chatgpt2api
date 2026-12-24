@@ -44,6 +44,7 @@ class ImageSQLiteStoreTests(unittest.TestCase):
             upgraded.ensure_migrated_from_json(self.root)
         self.assertTrue(source.exists())
         self.assertIsNone(upgraded.get_meta("index_import_completed"))
+        self.assertNotIn("index", upgraded.export_snapshot())
         self.assertEqual(upgraded.load_image_index(), {})
 
         items = {"a.png": {"webdav": True, "path": "a.png", "width": 200}}
@@ -56,6 +57,7 @@ class ImageSQLiteStoreTests(unittest.TestCase):
         upgraded.update_image_index({}, {"a.png"})
         source.write_text(json.dumps({"items": items}), encoding="utf-8")
         self.assertIsNone(ImageSQLiteStore(self.db_path).ensure_migrated_from_json(self.root))
+        self.assertEqual(upgraded.export_snapshot()["index"], {})
         self.assertEqual(upgraded.load_image_index(), {})
 
     def test_cleanup_tags_in_bulk_for_both_backends(self):
@@ -88,9 +90,23 @@ class ImageSQLiteStoreTests(unittest.TestCase):
         restored.import_from_json_dir(exported, replace=True, require_source=True)
         self.assertTrue(restored.is_empty())
 
+    def test_partial_export_does_not_clear_destination_index(self):
+        partial = ImageSQLiteStore(self.db_path)
+        (self.root / "image_tags.json").write_text("{}", encoding="utf-8")
+        partial.import_from_json_dir(self.root, require_source=True)
+        exported = self.root / "partial"
+        partial.export_to_json_dir(exported)
+        self.assertFalse((exported / "image_index.json").exists())
+        target = ImageSQLiteStore(self.root / "target.db")
+        items = {"remote.png": {"webdav": True, "remote_url": "https://dav.example.test/remote.png"}}
+        target.update_image_index(items)
+        target.import_from_json_dir(exported, replace=True, require_source=True)
+        self.assertEqual(target.load_image_index(), items)
+
     def test_backup_exports_sqlite_index_for_tasks_or_images(self):
         store = ImageSQLiteStore(self.db_path)
         items = {"a.png": {"path": "a.png", "local": True}}
+        store.ensure_migrated_from_json(self.root)
         store.update_image_index(items)
         with (
             mock.patch("services.backup_service.config") as cfg,

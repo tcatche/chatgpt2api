@@ -69,6 +69,12 @@ class ImageTaskServiceTests(unittest.TestCase):
             ("图片下载失败", "image_fetch_failed"),
             ("Image generation completed upstream but the result could not be retrieved.", "image_fetch_failed"),
             ("HTTP 500", "upstream_failure"),
+            ("HTTP/2 502 Bad Gateway", "upstream_failure"),
+            ("HTTP 503", "upstream_failure"),
+            ("HTTP 503 Service Unavailable", "upstream_failure"),
+            ("HTTP 504 Gateway Timeout", "upstream_failure"),
+            ("等待 500 秒", "unknown"),
+            ("图片大小 429 KB", "unknown"),
             ("上游服务异常", "upstream_failure"),
             ("其他异常", "unknown"),
         ]:

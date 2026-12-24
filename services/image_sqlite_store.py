@@ -320,7 +320,7 @@ class ImageSQLiteStore:
                 return None
             source = data_dir / "image_index.json"
             with self.connect(immediate=True) as conn:
-                if conn.execute("SELECT 1 FROM image_store_meta WHERE key='index_import_completed' AND value='1'").fetchone():
+                if self._index_imported(conn):
                     return None
                 rows = self._read_index_json_strict(source) if source.is_file() else []
                 conn.executemany("INSERT OR IGNORE INTO image_index (rel, payload_json) VALUES (?, ?)", rows)
@@ -328,7 +328,7 @@ class ImageSQLiteStore:
             if archive_sources:
                 self._archive_index(source)
             return {"index": len(rows)}
-        stats = self.import_from_json_dir(data_dir, replace=False, mark_completed=True)
+        stats = self.import_from_json_dir(data_dir, initial_migration=True)
         if archive_sources:
             self._archive_json_sources(data_dir)
         return stats
@@ -340,6 +340,7 @@ class ImageSQLiteStore:
         replace: bool = False,
         mark_completed: bool = True,
         require_source: bool = False,
+        initial_migration: bool = False,
     ) -> dict[str, int]:
         """将目录中的 image_tasks / image_conversations / image_tags / image_index JSON 事务导入 SQLite。
 
@@ -421,7 +422,7 @@ class ImageSQLiteStore:
                 conn.executemany("INSERT INTO image_index (rel, payload_json) VALUES (?, ?)", index_rows)
 
             if mark_completed:
-                if has_index_source or not require_source:
+                if has_index_source or initial_migration:
                     self._mark_index_imported(conn)
                 conn.execute(
                     "INSERT OR REPLACE INTO image_store_meta (key, value) VALUES ('json_import_completed', '1')"
@@ -519,7 +520,8 @@ class ImageSQLiteStore:
         snapshot: dict[str, Any] = {"tasks": tasks, "conversations": conversations, "tags": tags}
         with self.connect_readonly() as conn:
             # 旧版库只读导出时不能生成空索引，否则覆盖恢复会误清空目标库。
-            if include_index and self._has_index(conn):
+            # 建表早于迁移完成。未迁移时省略组件，避免恢复时把缺失索引当成显式清空。
+            if include_index and self._has_index(conn) and self._index_imported(conn):
                 snapshot["index"] = self._index_snapshot(conn)
             if include_tasks:
                 rows = conn.execute(
@@ -548,6 +550,10 @@ class ImageSQLiteStore:
     @staticmethod
     def _has_index(conn: sqlite3.Connection) -> bool:
         return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='image_index'").fetchone() is not None
+
+    @staticmethod
+    def _index_imported(conn: sqlite3.Connection) -> bool:
+        return conn.execute("SELECT 1 FROM image_store_meta WHERE key='index_import_completed' AND value='1'").fetchone() is not None
 
     @staticmethod
     def _mark_index_imported(conn: sqlite3.Connection) -> None:
@@ -1083,6 +1089,12 @@ class ImageSQLiteStore:
                 (owner_id,),
             )
             return cur.rowcount
+
+    @contextmanager
+    def locked_conversation_refs(self) -> Iterator[list[dict[str, Any]]]:
+        """禁止会话写入，直到本批文件删除完毕。"""
+        with self.connect(immediate=True) as conn:
+            yield [json.loads(row["refs_json"]) for row in conn.execute("SELECT refs_json FROM image_conversations")]
 
     def list_conversation_refs_rows(self, conversation_id: str = "") -> list[dict[str, Any]]:
         with self.connect_readonly() as conn:

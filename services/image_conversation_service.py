@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -250,10 +252,23 @@ class ImageConversationService:
 
     def cleanup_protected_paths(self) -> set[str]:
         """使用同一份引用快照保护参考图、遮罩和跨会话共用的结果图。"""
+        return self._protected_paths(row["refs"] for row in self._reference_rows())
+
+    @contextmanager
+    def cleanup_guard(self) -> Iterator[set[str]]:
+        """以与会话保存相同的锁保护最终检查及本批删除。"""
+        if self._sqlite is not None:
+            with self._sqlite.locked_conversation_refs() as refs:
+                yield self._protected_paths(refs)
+        else:
+            with self._lock:
+                yield self.cleanup_protected_paths()
+
+    @staticmethod
+    def _protected_paths(rows: Iterable[dict[str, Any]]) -> set[str]:
         protected: set[str] = set()
         seen: set[str] = set()
-        for row in self._reference_rows():
-            refs = row["refs"]
+        for refs in rows:
             protected.update(refs.get("references") or [])
             protected.update(refs.get("masks") or [])
             results = set(refs.get("results") or [])

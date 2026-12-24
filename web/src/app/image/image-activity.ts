@@ -17,19 +17,38 @@ export const ERROR_LABELS = {
 
 export type ErrorReason = keyof typeof ERROR_LABELS;
 
+// 与 services/image_errors.py 保持一致，兼容旧会话和未进入任务队列的请求。
+const ERROR_ALIASES: Partial<Record<string, ErrorReason>> = {
+  content_policy_violation: "content_rejected",
+  moderation_blocked: "content_rejected",
+  upstream_text_reply: "no_image_generated",
+  image_download_failed: "image_fetch_failed",
+  server_error: "upstream_failure",
+  internal_server_error: "upstream_failure",
+  invalid_image: "reference_error",
+  insufficient_quota: "quota_exhausted",
+  rate_limit_exceeded: "rate_limited",
+};
+
 export function retryReason(turn: ImageTurn, image: StoredImage): ErrorReason | null {
   if (!turn.prompt.trim() || turn.resultsDeleted || image.status !== "error" || image.removed || image.error === "图片已删除") return null;
   const code = image.errorCode;
   if (code && code !== "unknown" && Object.hasOwn(ERROR_LABELS, code)) return code as ErrorReason;
-  // 请求在浏览器端失败时，任务没有进入服务端的分类流程。
+  if (code && Object.hasOwn(ERROR_ALIASES, code)) return ERROR_ALIASES[code]!;
   const message = image.error ?? "";
-  if (/内容政策|内容策略|内容违规|审核未通过|content[_ -]polic(?:y|ies)|rejected by upstream policy/i.test(message)) return "content_rejected";
-  if (/timeout|超时|timed? out/i.test(message)) return "timeout";
-  if (/图片\s*(?:URL|地址|链接)\s*解析失败|图片下载失败|下载图片失败|result could not be retrieved/i.test(message)) return "image_fetch_failed";
-  if (/未生成图片|未返回图片|仅返回文本|no image result found|without generating images/i.test(message)) return "no_image_generated";
-  if (/上游服务异常|internal server error|service unavailable|\b500\b/i.test(message)) return "upstream_failure";
-  if (/network error|failed to fetch|网络异常|网络错误/i.test(message)) return "network_error";
-  return "unknown";
+  if (/已取消|主动取消|\bcancell?ed\b/i.test(message)) return "cancelled";
+  if (/敏感词|审核未通过|内容违规|内容政策|内容策略|违反.{0,12}使用政策|content[_ -]polic(?:y|ies)|moderation[_ -]blocked|safety system|rejected by upstream policy/i.test(message)) return "content_rejected";
+  if (/参考图|遮罩图|reference image|invalid_image/i.test(message)) return "reference_error";
+  if (/gateway timeout|(?:^\s*|(?:HTTP(?:\/[\d.]+)?|status(?:[_ ]code)?|响应码|状态码|请求失败|HTTP错误|error)\s*[:：=]?\s*)5\d\d\b/i.test(message)) return "upstream_failure";
+  if (/超时|继续等待 .*仍未找到|timed? out|timeout/i.test(message)) return "timeout";
+  if (/(?:没有|暂无|无)可用(?:的)?(?:账号|账户)|no available (?:account|token)|no account in the pool/i.test(message)) return "no_available_account";
+  if (/额度(?:已)?(?:不足|用尽|耗尽|用完)|没有额度|无可用额度|没有可用的?生图额度|生图额度为零|no available (?:[\w.-]+ )*image quota|insufficient[_ ]quota|quota[_ ](?:exceeded|exhausted)/i.test(message)) return "quota_exhausted";
+  if (/限流|请求过于频繁|rate[_ -]?limit|too many requests|(?:^\s*|(?:HTTP(?:\/[\d.]+)?|status(?:[_ ]code)?|响应码|状态码|请求失败|HTTP错误|error)\s*[:：=]?\s*)429\b/i.test(message)) return "rate_limited";
+  if (/图片\s*(?:URL|链接|地址)\s*解析失败|图片下载失败|下载图片失败|(?:获取|读取)图片结果失败|image_download|download url not found|failed to download (?:the )?image|result could not be retrieved/i.test(message)) return "image_fetch_failed";
+  if (/未生成图片|未返回图片|没有生成图片|(?:只|仅)返回(?:了)?(?:纯)?(?:文本|文字)|no image result found|without generating images|instead of generating an image|(?:only )?returned (?:a )?text (?:reply|description)/i.test(message)) return "no_image_generated";
+  if (/上游(?:服务|服务器|内部)(?:异常|错误|不可用)|internal server error|service unavailable|upstream.{0,60}response was incomplete|bad gateway/i.test(message)) return "upstream_failure";
+  if (/网络|连接失败|连接中断|连接重置|failed to fetch|network|connection (?:reset|refused|aborted|failed)|could not resolve host|failed to connect/i.test(message)) return "network_error";
+  return code === "upstream_error" ? "upstream_failure" : "unknown";
 }
 
 export type ImageFilter = "all" | "loading" | "queued" | "running" | "success" | "error" | "favorite";

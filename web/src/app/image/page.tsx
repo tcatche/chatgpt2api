@@ -45,7 +45,6 @@ import {
   patchImageConversationTurns,
   renameImageConversation,
   saveImageConversation,
-  saveImageConversations,
   type ImageConversation,
   type ImageConversationMode,
   type ImageConversationSummary,
@@ -311,6 +310,7 @@ function taskDataToStoredImage(image: StoredImage, task: ImageTask): StoredImage
         taskStatus: undefined,
         progress: undefined,
         error: "未返回图片数据",
+        errorCode: "no_image_generated",
       };
     }
     return {
@@ -324,7 +324,7 @@ function taskDataToStoredImage(image: StoredImage, task: ImageTask): StoredImage
       revised_prompt: first.revised_prompt,
       error: undefined,
       errorCode: undefined,
-      durationMs: task.duration_ms,
+      durationMs: task.duration_ms ?? image.durationMs,
     };
   }
 
@@ -336,8 +336,8 @@ function taskDataToStoredImage(image: StoredImage, task: ImageTask): StoredImage
       taskStatus: undefined,
       progress: undefined,
       error: task.error || "生成失败",
-      errorCode: task.error_code,
-      durationMs: task.duration_ms,
+      errorCode: task.error_code || (image.error === (task.error || "生成失败") ? image.errorCode : undefined),
+      durationMs: task.duration_ms ?? image.durationMs,
     };
   }
 
@@ -357,6 +357,7 @@ function taskDataToStoredImage(image: StoredImage, task: ImageTask): StoredImage
     taskStatus: newTaskStatus,
     progress: task.progress || image.progress,
     error: undefined,
+    errorCode: undefined,
     startTime,
     elapsedSecs,
     elapsedUpdatedAt: elapsedSecs != null ? Date.now() : undefined,
@@ -429,135 +430,80 @@ function finalizeIdleQueuedTurn(turn: ImageTurn): ImageTurn {
   };
 }
 
-async function syncConversationImageTasks(items: ImageConversation[]) {
-  const taskIds = Array.from(
-    new Set(
-      items.flatMap((conversation) =>
-        conversation.turns.flatMap((turn) =>
-          turn.resultsDeleted
-            ? []
-            : turn.images.flatMap((image) =>
-                (!image.removed && image.taskId && (image.status === "loading" || image.status === "error"))
-                  ? [image.taskId]
-                  : [],
-              ),
-        ),
-      ),
-    ),
-  );
-  if (taskIds.length === 0) {
-    return items;
+function imageResultChanged(before: StoredImage, after: StoredImage) {
+  return before.status !== after.status || before.taskId !== after.taskId ||
+    before.url !== after.url || before.b64_json !== after.b64_json ||
+    before.revised_prompt !== after.revised_prompt || before.durationMs !== after.durationMs ||
+    before.error !== after.error || before.errorCode !== after.errorCode;
+}
+
+function imageProgressChanged(before: StoredImage, after: StoredImage) {
+  return before.taskStatus !== after.taskStatus || before.progress !== after.progress ||
+    before.startTime !== after.startTime || before.elapsedSecs !== after.elapsedSecs;
+}
+
+async function recoverConversationHistory(conversation: ImageConversation): Promise<ImageConversation> {
+  const taskIds = new Set<string>();
+  for (const turn of conversation.turns) {
+    if (turn.resultsDeleted) continue;
+    for (const image of turn.images) {
+      if (!image.removed && image.taskId && (image.status === "loading" || image.status === "error")) {
+        taskIds.add(image.taskId);
+      }
+    }
+  }
+  const taskMap = new Map<string, ImageTask>();
+  if (taskIds.size > 0) {
+    try {
+      const { items } = await fetchImageTasks([...taskIds]);
+      for (const task of items) taskMap.set(task.id, task);
+    } catch {
+      // 查询失败保留原任务状态，仍可修复缺少任务 ID 的中断记录。
+    }
   }
 
-  let taskList: Awaited<ReturnType<typeof fetchImageTasks>>;
+  const changedTurns: ImageTurn[] = [];
+  const turns = conversation.turns.map((turn) => {
+    if (turn.resultsDeleted) return turn;
+    let resultChanged = false;
+    let progressChanged = false;
+    const images = turn.images.map((image) => {
+      if (image.removed || (image.status !== "loading" && image.status !== "error")) return image;
+      if (!image.taskId) {
+        if (image.status !== "loading") return image;
+        resultChanged = true;
+        return { ...image, status: "error" as const, error: "页面刷新或任务中断，未找到可恢复的任务 ID" };
+      }
+      const task = taskMap.get(image.taskId);
+      if (!task) return image;
+      const next = taskDataToStoredImage(image, task);
+      if (imageResultChanged(image, next)) resultChanged = true;
+      else if (imageProgressChanged(image, next)) progressChanged = true;
+      else return image;
+      return next;
+    });
+    if (!resultChanged && !progressChanged) {
+      const finalized = finalizeIdleQueuedTurn(turn);
+      if (finalized !== turn) changedTurns.push(finalized);
+      return finalized;
+    }
+    const next = { ...turn, images, ...deriveTurnStatus({ ...turn, images }) };
+    if (resultChanged) changedTurns.push(next);
+    return next;
+  });
+
+  if (changedTurns.length === 0) {
+    return turns.some((turn, i) => turn !== conversation.turns[i]) ? { ...conversation, turns } : conversation;
+  }
+  const updatedAt = new Date().toISOString();
   try {
-    taskList = await fetchImageTasks(taskIds);
-  } catch {
-    return items;
+    await patchImageConversationTurns(conversation.id, changedTurns, updatedAt);
+    return { ...conversation, turns, updatedAt };
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : "保存恢复的生图记录失败");
+    return { ...conversation, turns };
   }
-  const taskMap = new Map(taskList.items.map((task) => [task.id, task]));
-  let changed = false;
-  const normalized = items.map((conversation) => {
-    const turns = conversation.turns.map((turn) => {
-      if (turn.resultsDeleted) {
-        return turn;
-      }
-      let turnChanged = false;
-      const images = turn.images.map((image) => {
-        if (!image.taskId || image.removed) {
-          return image;
-        }
-        if (image.status !== "loading" && image.status !== "error") {
-          return image;
-        }
-        const task = taskMap.get(image.taskId);
-        if (!task) {
-          return image;
-        }
-        const nextImage = taskDataToStoredImage(image, task);
-        if (nextImage !== image) {
-          turnChanged = true;
-        }
-        return nextImage;
-      });
-      if (!turnChanged) {
-        return turn;
-      }
-      changed = true;
-      const derived = deriveTurnStatus({ ...turn, images });
-      return {
-        ...turn,
-        ...derived,
-        images,
-      };
-    });
-    if (turns === conversation.turns || !turns.some((turn, index) => turn !== conversation.turns[index])) {
-      return conversation;
-    }
-    return {
-      ...conversation,
-      turns,
-      updatedAt: new Date().toISOString(),
-    };
-  });
-
-  if (changed) {
-    await saveImageConversations(normalized);
-  }
-  return normalized;
 }
-
-async function recoverConversationHistory(items: ImageConversation[]) {
-  let changed = false;
-  const normalized = items.map((conversation) => {
-    const turns = conversation.turns.map((turn) => {
-      if (turn.status !== "queued" && turn.status !== "generating" && turn.status !== "error") {
-        return turn;
-      }
-
-      let turnChanged = false;
-      const images = turn.images.map((image) => {
-        if (image.status !== "loading" || image.taskId) {
-          return image;
-        }
-        turnChanged = true;
-        return {
-          ...image,
-          status: "error" as const,
-          error: "页面刷新或任务中断，未找到可恢复的任务 ID",
-        };
-      });
-      const candidateTurn = turnChanged ? { ...turn, images } : turn;
-      const nextTurn = finalizeIdleQueuedTurn(candidateTurn);
-      const derived = turnChanged ? deriveTurnStatus(nextTurn) : { status: nextTurn.status, error: nextTurn.error };
-      if (!turnChanged && nextTurn === turn && derived.status === turn.status && derived.error === turn.error) {
-        return turn;
-      }
-      changed = true;
-      return {
-        ...nextTurn,
-        ...derived,
-      };
-    });
-
-    if (!turns.some((turn, index) => turn !== conversation.turns[index])) {
-      return conversation;
-    }
-
-    return {
-      ...conversation,
-      turns,
-      updatedAt: new Date().toISOString(),
-    };
-  });
-
-  if (changed) {
-    await saveImageConversations(normalized);
-  }
-
-  return syncConversationImageTasks(normalized);
-}
-
 
 function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
   // 提交节流：连点发送时忽略重复触发，避免并发创建多个会话
@@ -1131,7 +1077,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         return null;
       }
       // 恢复中断的轮次 / 同步任务状态（仅针对该会话）
-      const [recovered] = await recoverConversationHistory([loaded]);
+      const recovered = await recoverConversationHistory(loaded);
       putHydratedConversation(recovered);
       if (selectedConversationIdRef.current === recovered.id) {
         setActiveConversation(recovered);
@@ -1762,17 +1708,8 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
               return image;
             }
             const nextImage = taskDataToStoredImage({ ...image, taskId }, task);
-            const isDurableChange =
-              nextImage.status !== image.status ||
-              nextImage.url !== image.url ||
-              nextImage.b64_json !== image.b64_json ||
-              nextImage.error !== image.error ||
-              nextImage.errorCode !== image.errorCode;
-            const isUiChange =
-              isDurableChange ||
-              nextImage.taskStatus !== image.taskStatus ||
-              nextImage.progress !== image.progress ||
-              nextImage.elapsedSecs !== image.elapsedSecs;
+            const isDurableChange = imageResultChanged(image, nextImage);
+            const isUiChange = isDurableChange || imageProgressChanged(image, nextImage);
             if (!isUiChange) {
               return image;
             }

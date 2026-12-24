@@ -23,6 +23,7 @@ from PIL import Image
 
 from services.account_service import account_service
 from services.config import config
+from services.image_errors import image_error_code
 from services.proxy_service import proxy_settings
 from utils.helper import UpstreamHTTPError, ensure_ok, iter_sse_payloads, new_uuid, split_image_model
 from utils.log import logger
@@ -43,7 +44,13 @@ class ImageTaskError(RuntimeError):
 
 
 class ImagePollTimeoutError(ImageTaskError):
-    pass
+    task_error: str = ""
+
+    def raise_task_error(self) -> None:
+        """仅在没有可用图片时，将上游任务错误还原成具体失败原因。"""
+        if self.task_error:
+            error = ImageContentPolicyError if image_error_code(self.task_error) == "content_rejected" else ImageTaskError
+            raise error(self.task_error, self.conversation_id) from self
 
 
 class ImageContentPolicyError(ImageTaskError):
@@ -2487,7 +2494,7 @@ class OpenAIBackendAPI:
             conversation_id or "",
         )
         if last_task_error:
-            setattr(exc, "task_error", last_task_error)
+            exc.task_error = last_task_error
         raise exc
 
     def _get_file_download_url(self, file_id: str, timeout_secs: float = 60.0) -> str:
@@ -2701,12 +2708,8 @@ class OpenAIBackendAPI:
                     sediment_ids,
                 )
             except ImagePollTimeoutError as exc:
-                # 如果轮询超时且有 task error（如 moderation 拦截），抛出 ImageContentPolicyError
-                # 而非 ImagePollTimeoutError，让调用方能区分真正的超时和上游拒绝
-                task_error = getattr(exc, "task_error", "")
                 if not file_ids and not sediment_ids:
-                    if task_error:
-                        raise ImageContentPolicyError(task_error, conversation_id or "") from exc
+                    exc.raise_task_error()
                     raise
                 logger.warning({
                     "event": "image_resolve_poll_partial_timeout",

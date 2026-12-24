@@ -7,6 +7,7 @@ import shutil
 import threading
 import time
 import zipfile
+from contextlib import nullcontext
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -565,19 +566,55 @@ def _finish_local_cleanup(root: Path, deleted: list[str]) -> None:
     _cleanup_empty_dirs(config.image_thumbnails_dir)
 
 
-def cleanup_expired_images(root: Path, cutoff: float) -> int:
+def _remove_local_candidates(
+    root: Path, *, cutoff: float | None = None, target_bytes: int | None = None, dry_run: bool = False,
+) -> tuple[int, int]:
+    if target_bytes is not None and target_bytes <= 0:
+        return 0, 0
+    files = []
+    for path in _cleanup_candidates(root):
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            continue
+        if cutoff is None or stat.st_mtime < cutoff:
+            files.append((stat.st_mtime_ns, path))
+    if target_bytes is not None:
+        files.sort()
+
+    removed = freed = 0
     deleted: list[str] = []
     try:
-        for path in _cleanup_candidates(root):
-            try:
-                if path.stat().st_mtime < cutoff:
-                    path.unlink()
-                    deleted.append(path.relative_to(root).as_posix())
-            except FileNotFoundError:
-                continue
+        # 扫描和排序期间会话可能更新。分批加锁复查，索引及标签维护放在锁外。
+        batch_size = 128
+        for offset in range(0, len(files), batch_size):
+            guard = nullcontext(set()) if dry_run else image_conversation_service.cleanup_guard()
+            with guard as protected:
+                for mtime_ns, path in files[offset:offset + batch_size]:
+                    rel = path.relative_to(root).as_posix()
+                    if rel in protected or path.is_symlink():
+                        continue
+                    try:
+                        stat = path.stat()
+                        if stat.st_mtime_ns != mtime_ns:
+                            continue
+                        if not dry_run:
+                            path.unlink()
+                            deleted.append(rel)
+                    except FileNotFoundError:
+                        continue
+                    removed += 1
+                    freed += stat.st_size
+                    if target_bytes is not None and freed >= target_bytes:
+                        return removed, freed
     finally:
         _finish_local_cleanup(root, deleted)
-    return len(deleted)
+    return removed, freed
+
+
+def cleanup_expired_images(root: Path, cutoff: float) -> int:
+    removed, _ = _remove_local_candidates(root, cutoff=cutoff)
+    return removed
 
 
 def delete_to_target(target_free_mb: int, dry_run: bool = False) -> dict:
@@ -588,27 +625,9 @@ def delete_to_target(target_free_mb: int, dry_run: bool = False) -> dict:
     if current_free >= target_free_mb and not dry_run:
         return {"removed": 0, "current_free_mb": current_free, "target_free_mb": target_free_mb, "done": True}
 
-    root = config.images_dir
-    files = sorted(_cleanup_candidates(root), key=lambda path: path.stat().st_mtime)
-    removed = 0
-    freed = 0
-    deleted: list[str] = []
-    try:
-        for path in files:
-            if current_free + freed // (1024 * 1024) >= target_free_mb:
-                break
-            try:
-                size = path.stat().st_size
-                if not dry_run:
-                    path.unlink()
-                    deleted.append(path.relative_to(root).as_posix())
-            except FileNotFoundError:
-                continue
-            freed += size
-            removed += 1
-    finally:
-        _finish_local_cleanup(root, deleted)
-
+    removed, freed = _remove_local_candidates(
+        config.images_dir, target_bytes=(target_free_mb - current_free) * 1024 * 1024, dry_run=dry_run,
+    )
     return {
         "removed": removed,
         "freed_mb": freed // (1024 * 1024),

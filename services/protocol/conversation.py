@@ -19,6 +19,7 @@ from services.openai_backend_api import (
     ImageContentPolicyError,
     ImagePollTimeoutError,
     ImageStreamHardTimeoutError,
+    ImageTaskError,
     OpenAIBackendAPI,
     TEXT_STREAM_TIMEOUT_SECS,
 )
@@ -1038,18 +1039,8 @@ def stream_image_outputs(
         image_urls = backend.resolve_conversation_image_urls(
             conversation_id, file_ids, sediment_ids, poll_timeout_secs=poll_timeout,
         )
-    except (ImageContentPolicyError, ImagePollTimeoutError) as exc:
-        # 当检测到文本回复时，task error 不应直接判定为内容策略违规，
-        # 因为图片可能仍在后台异步生成中
-        if is_text_reply and isinstance(exc, ImageContentPolicyError):
-            logger.warning({
-                "event": "image_text_reply_task_error_ignored",
-                "conversation_id": conversation_id,
-                "error": str(exc),
-            })
-            image_urls = []
-        else:
-            raise
+    except ImageTaskError:
+        raise
     except Exception as exc:
         # 当检测到文本回复时，首次轮询的临时网络错误不应直接中断，
         # 因为图片可能仍在后台异步生成中，后续 retry poll 会继续尝试。
@@ -1127,7 +1118,10 @@ def stream_image_outputs(
                     file_ids.extend(item for item in polled_file_ids if item and item not in file_ids)
                     sediment_ids.extend(item for item in polled_sediment_ids if item and item not in sediment_ids)
                     break  # 轮询成功，退出重试循环
-                except ImagePollTimeoutError:
+                except ImagePollTimeoutError as exc:
+                    exc.raise_task_error()
+                    raise
+                except ImageTaskError:
                     raise
                 except Exception as exc:
                     error_str = str(exc)
@@ -1144,8 +1138,7 @@ def stream_image_outputs(
                         "error": repr(exc)[:300],
                         "is_transient": is_transient,
                     })
-                    # 内容违规不重试
-                    if poll_attempt < MAX_POLL_RETRIES and not isinstance(exc, ImageContentPolicyError):
+                    if poll_attempt < MAX_POLL_RETRIES:
                         # 递增退避：30s, 60s, 90s
                         backoff = 30.0 * poll_attempt
                         logger.info({
@@ -1242,7 +1235,10 @@ def stream_image_outputs(
                 file_ids.extend(item for item in polled_file_ids if item and item not in file_ids)
                 sediment_ids.extend(item for item in polled_sediment_ids if item and item not in sediment_ids)
                 break  # 轮询成功，退出重试循环
-            except ImagePollTimeoutError:
+            except ImagePollTimeoutError as exc:
+                exc.raise_task_error()
+                raise
+            except ImageTaskError:
                 raise
             except Exception as exc:
                 error_str = str(exc)
@@ -1259,8 +1255,7 @@ def stream_image_outputs(
                     "error": repr(exc)[:300],
                     "is_transient": is_transient,
                 })
-                # 内容违规不重试
-                if poll_attempt < MAX_FALLBACK_POLL_RETRIES and not isinstance(exc, ImageContentPolicyError):
+                if poll_attempt < MAX_FALLBACK_POLL_RETRIES:
                     # 递增退避：30s, 60s
                     backoff = 30.0 * poll_attempt
                     logger.info({
@@ -1503,13 +1498,22 @@ def _generate_single_image(
                 account_email=account_email,
                 conversation_id=getattr(exc, "conversation_id", ""),
             ) from exc
+        except ImageTaskError as exc:
+            account_service.mark_image_result(token, False)
+            raise ImageGenerationError(
+                str(exc),
+                code=image_error_code(str(exc)),
+                account_email=account_email,
+                conversation_id=exc.conversation_id,
+            ) from exc
         except ImageGenerationError as exc:
             account_service.mark_image_result(token, False)
             if account_email and not getattr(exc, "account_email", ""):
                 exc.account_email = account_email
             error_text = str(exc)
             # 如果是模型返回文本而非图片，尝试换账号重试
-            if is_model_text_reply_instead_of_image(error_text) and not emitted_for_token:
+            if (exc.code != "content_policy_violation" and not emitted_for_token
+                    and is_model_text_reply_instead_of_image(error_text)):
                 text_reply_retry_count += 1
                 if text_reply_retry_count <= MAX_TEXT_REPLY_RETRIES:
                     logger.warning({

@@ -205,6 +205,38 @@ class ImageListConversationTests(unittest.TestCase):
         self.remove_tags_patcher.start()
         self.addCleanup(self.remove_tags_patcher.stop)
 
+    def test_cleanup_rechecks_references_added_after_scan(self):
+        scan = image_service._cleanup_candidates
+        for backend in ("json", "sqlite"):
+            for action in ("disk", "retention"):
+                name = f"{backend}-{action}"
+                store = ImageSQLiteStore(self.data_dir / f"{name}.db") if backend == "sqlite" else None
+                service = ImageConversationService(self.data_dir / f"{name}.json", sqlite_store=store)
+                path = self.images_dir / "a.png"
+                path.write_bytes(b"data")
+
+                def scan_then_save(root):
+                    candidates = list(scan(root))
+                    self.assertIn(path, candidates)
+                    item = conversation(name, "新引用", "2026-10-13T01:00:00Z", [])
+                    item["turns"][0]["referenceImages"] = [{"url": "/images/a.png"}]
+                    service.save_conversations(OWNER, [item])
+                    yield from candidates
+
+                with (
+                    self.subTest(name=name),
+                    mock.patch.object(image_service, "_cleanup_candidates", scan_then_save),
+                    mock.patch.object(image_service, "image_conversation_service", service),
+                    mock.patch.object(image_service, "image_storage_service") as storage,
+                    mock.patch.object(image_service.shutil, "disk_usage", return_value=mock.Mock(free=0)),
+                ):
+                    if action == "disk":
+                        self.assertEqual(image_service.delete_to_target(10)["removed"], 0)
+                    else:
+                        self.assertEqual(image_service.cleanup_expired_images(self.images_dir, float("inf")), 0)
+                    self.assertTrue(path.exists())
+                    storage.forget_local_files.assert_not_called()
+
     def test_disk_and_retention_cleanup_protect_shared_inputs_and_references(self):
         service = ImageConversationService(self.data_dir / "history.json")
         first = conversation("first", "原图", "2026-10-13T00:00:00Z", ["shared.png", "free.png", "ref.png"])

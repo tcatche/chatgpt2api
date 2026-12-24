@@ -823,6 +823,9 @@ class BackupService:
             if use_sqlite and (include_tasks or include_conversations or include_tags)
             else None
         )
+        include_index = (include_tasks or include_images) and (
+            "index" in sqlite_snapshot if sqlite_snapshot is not None else IMAGE_INDEX_FILE.is_file()
+        )
         metadata = {
             "version": 2,
             "created_at": _iso_now(),
@@ -834,7 +837,7 @@ class BackupService:
                 "image_tasks": include_tasks,
                 "image_conversations": include_conversations,
                 "image_tags": include_tags,
-                "image_index": include_tasks or include_images,
+                "image_index": include_index,
                 "images": include_images,
             },
         }
@@ -858,7 +861,7 @@ class BackupService:
                     )
                 else:
                     self._add_file_to_archive(archive, DATA_DIR / "image_tasks.json", "data/image_tasks.json")
-            if include_tasks or include_images:
+            if include_index:
                 if sqlite_snapshot is not None:
                     self._add_bytes_to_archive(
                         archive, "data/image_index.json", _json_bytes({"items": sqlite_snapshot["index"]}),

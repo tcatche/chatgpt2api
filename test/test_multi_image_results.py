@@ -8,7 +8,7 @@ from unittest import mock
 from curl_cffi.requests.models import STREAM_END
 
 from services.config import config
-from services.openai_backend_api import ImagePollTimeoutError, OpenAIBackendAPI
+from services.openai_backend_api import ImageContentPolicyError, ImagePollTimeoutError, ImageTaskError, OpenAIBackendAPI
 from services.protocol.conversation import (
     ConversationRequest,
     ImageGenerationError,
@@ -240,6 +240,41 @@ class MultiImageResultTests(unittest.TestCase):
 
         self.assertEqual([event["output_index"] for event in done_events], [0, 1])
         self.assertEqual([item["result"] for item in completed["output"]], [first, second])
+
+    def test_poll_timeout_preserves_upstream_task_failure(self):
+        for message, expected in [("额度不足", ImageTaskError), ("内容政策", ImageContentPolicyError),
+                                  ("", ImagePollTimeoutError)]:
+            with self.subTest(message=message):
+                backend = OpenAIBackendAPI.__new__(OpenAIBackendAPI)
+                timeout = ImagePollTimeoutError("timeout", "conv")
+                timeout.task_error = message
+                backend._poll_image_results = mock.Mock(side_effect=timeout)
+                with self.assertRaises(ImageTaskError) as caught:
+                    backend.resolve_conversation_image_urls("conv", [], [])
+                self.assertIs(type(caught.exception), expected)
+                self.assertEqual(str(caught.exception), message or "timeout")
+                self.assertEqual(caught.exception.conversation_id, "conv")
+
+    def test_policy_failure_stops_initial_and_fallback_polls(self):
+        for text, initial in [("", False), ('{"referenced_image_ids":["fixture"]}', False),
+                              ('{"referenced_image_ids":["fixture"]}', True)]:
+            event = {"type": "conversation.event", "conversation_id": "conv", "turn_use_case": "image gen", "text": text}
+            backend = mock.Mock()
+            backend.resolve_conversation_image_urls.return_value = []
+            poll = backend.resolve_conversation_image_urls if initial else backend._poll_image_results
+            poll.side_effect = ImageContentPolicyError("违反了我们的内容政策", "conv")
+            with (
+                self.subTest(text=text, initial=initial),
+                mock.patch("services.protocol.conversation.conversation_events", return_value=[event]),
+                mock.patch("services.protocol.conversation._sleep_image_retry"),
+                mock.patch("services.protocol.conversation._image_remaining_timeout_secs", return_value=20),
+                mock.patch("services.protocol.conversation._get_detailed_error_from_tasks", return_value=""),
+                self.assertRaises(ImageContentPolicyError),
+            ):
+                list(stream_image_outputs(backend, ConversationRequest(prompt="draw", model="gpt-image-2")))
+            self.assertEqual(poll.call_count, 1)
+            if initial:
+                backend._poll_image_results.assert_not_called()
 
     def test_text_reply_retry_poll_uses_configured_timeout_without_300_second_floor(self) -> None:
         backend = mock.Mock()

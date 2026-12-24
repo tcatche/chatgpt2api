@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Copy, Download, ImageIcon, LoaderCircle, Maximize2, MessagesSquare, Plus, RefreshCw, Route, Search, Star, Tag, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 
@@ -171,6 +171,7 @@ function ImageManagerContent() {
   const [isExportingUrls, setIsExportingUrls] = useState(false);
   const [isSelectingAll, setIsSelectingAll] = useState(false);
   const requestSeqRef = useRef(0);
+  const filterEpoch = useRef(0);
   const [isLoading, setIsLoading] = useState(true);
   const [deleteStartDate, setDeleteStartDate] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<ManagedImage | null>(null);
@@ -311,6 +312,7 @@ function ImageManagerContent() {
       return;
     }
     if (totalCount === 0 || isSelectingAll) return;
+    const epoch = filterEpoch.current;
     setIsSelectingAll(true);
     try {
       const data = await fetchManagedImages({
@@ -320,11 +322,11 @@ function ImageManagerContent() {
         tags: selectedTags,
         kind,
       });
-      setSelectedPaths(data.items.map(imageKey));
+      if (epoch === filterEpoch.current) setSelectedPaths(data.items.map(imageKey));
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "获取全部结果失败");
+      if (epoch === filterEpoch.current) toast.error(error instanceof Error ? error.message : "获取全部结果失败");
     } finally {
-      setIsSelectingAll(false);
+      if (epoch === filterEpoch.current) setIsSelectingAll(false);
     }
   }, [totalCount, isSelectingAll, startDate, endDate, selectedConversationId, selectedTags, kind]);
 
@@ -365,6 +367,7 @@ function ImageManagerContent() {
 
   const handleDelete = async () => {
     if (!deleteTarget) return;
+    const epoch = filterEpoch.current;
     const target = deleteTarget;
     // 先在列表里移除，接口在后台跑；失败再把这张图放回原位
     const removedIndex = items.findIndex((item) => item.rel === target.rel);
@@ -377,6 +380,7 @@ function ImageManagerContent() {
       const result = await deleteManagedImages({ paths: [target.rel] });
       if (result.protected) throw new Error("图片仍被用作参考图、遮罩或由多个会话共用，已保留原图");
       toast.success("图片已删除");
+      if (epoch !== filterEpoch.current) return;
       setTotalCount((prev) => Math.max(0, prev - 1));
       setUnfilteredTotalCount((prev) => Math.max(0, prev - 1));
       if (items.length <= 1 && page > 1) {
@@ -386,14 +390,14 @@ function ImageManagerContent() {
       }
       void loadStorage();
     } catch (error) {
-      if (removedItem) {
+      if (epoch === filterEpoch.current && removedItem) {
         setItems((prev) => {
           const next = [...prev];
           next.splice(Math.min(removedIndex, next.length), 0, removedItem);
           return next;
         });
       }
-      if (removedSelection) {
+      if (epoch === filterEpoch.current && removedSelection) {
         setSelectedPaths((prev) => [...prev, imageKey(target)]);
       }
       toast.error(error instanceof Error ? error.message : "删除失败");
@@ -508,7 +512,8 @@ function ImageManagerContent() {
   };
 
   const confirmDelete = async () => {
-    if (!deleteMode) return;
+    if (!deleteMode || isSelectingAll || isDeleting) return;
+    const epoch = filterEpoch.current;
     if (deleteMode === "byConversation") {
       if (!deleteConversationId) return;
     } else if (selectedCount === 0) {
@@ -520,6 +525,7 @@ function ImageManagerContent() {
         ? await deleteManagedImages({ conversation_id: deleteConversationId })
         : await deleteManagedImages({ paths: selectedPaths });
       showDeleteResult(data);
+      if (epoch !== filterEpoch.current) return;
       const resetConversationFilter =
         deleteMode === "byConversation" && selectedConversationId === deleteConversationId;
       setDeleteMode(null);
@@ -559,10 +565,21 @@ function ImageManagerContent() {
 
   const filterKey = JSON.stringify([startDate, endDate, selectedConversationId, selectedTags, kind]);
   const lastFilter = useRef(filterKey);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (lastFilter.current === filterKey) return;
     lastFilter.current = filterKey;
+    // 即使切回原筛选，也不能接收上一次全选、列表或删除回滚的结果。
+    filterEpoch.current += 1;
+    requestSeqRef.current += 1;
+    setIsSelectingAll(false);
     setSelectedPaths([]);
+    setItems([]);
+    setTotalCount(0);
+    setPageCount(1);
+    setDeleteMode(null);
+    setDialogVisible(false);
+    setDeleteTarget(null);
+    setLightboxOpen(false);
     setPage(1);
   }, [filterKey]);
 
@@ -798,13 +815,16 @@ function ImageManagerContent() {
           </div>
           <DialogFooter>
             <Button variant="ghost" onClick={() => setDeleteMode(null)}>取消</Button>
-            <Button variant="destructive" disabled={!deleteStartDate || isDeleting}
+            <Button variant="destructive" disabled={!deleteStartDate || isDeleting || isSelectingAll}
               onClick={async () => {
                 if (!deleteStartDate) return;
+                const epoch = filterEpoch.current;
                 try {
                   setIsDeleting(true);
                   const r = await deleteManagedImages({ end_date: deleteStartDate, all_matching: true });
                   showDeleteResult(r);
+                  if (epoch !== filterEpoch.current) return;
+                  setSelectedPaths([]);
                   setDeleteMode(null);
                   void loadStorage();
                   void loadImages();
@@ -862,11 +882,11 @@ function ImageManagerContent() {
               共 {totalCount} 张
               {kind || selectedTags.length > 0 ? <span className="text-stone-400">（筛选自 {unfilteredTotalCount} 张）</span> : null}
               <label className="flex items-center gap-2">
-                <Checkbox className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={currentPageSelected} onCheckedChange={(checked) => togglePaths(currentRows.map(imageKey), Boolean(checked))} />
+                <Checkbox className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={currentPageSelected} disabled={isSelectingAll || isDeleting} onCheckedChange={(checked) => togglePaths(currentRows.map(imageKey), Boolean(checked))} />
                 本页全选
               </label>
               <label className="flex items-center gap-2">
-                <Checkbox className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={allSelected} disabled={isSelectingAll || totalCount === 0} onCheckedChange={(checked) => void handleToggleSelectAllMatching(Boolean(checked))} />
+                <Checkbox className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={allSelected} disabled={isSelectingAll || isDeleting || totalCount === 0} onCheckedChange={(checked) => void handleToggleSelectAllMatching(Boolean(checked))} />
                 {isSelectingAll ? "全选中..." : "全选结果"}
               </label>
               {selectedPaths.length > 0 ? <span>已选 {selectedPaths.length} 张</span> : null}
@@ -876,14 +896,14 @@ function ImageManagerContent() {
                 <RefreshCw className={`size-4 ${isLoading ? "animate-spin" : ""}`} />
                 刷新
               </Button>
-              <button type="button" className="text-sm text-stone-500 hover:text-stone-900 disabled:text-stone-300" onClick={() => setSelectedPaths([])} disabled={selectedPaths.length === 0 || isDeleting}>
+              <button type="button" className="text-sm text-stone-500 hover:text-stone-900 disabled:text-stone-300" onClick={() => setSelectedPaths([])} disabled={isSelectingAll || selectedPaths.length === 0 || isDeleting}>
                 取消选择
               </button>
-              <Button variant="outline" className="h-8 rounded-lg border-stone-200 bg-white px-3 text-stone-600 hover:bg-stone-50" onClick={() => void handleBatchDownload()} disabled={selectedPaths.length === 0 || isDownloading || isDeleting}>
+              <Button variant="outline" className="h-8 rounded-lg border-stone-200 bg-white px-3 text-stone-600 hover:bg-stone-50" onClick={() => void handleBatchDownload()} disabled={isSelectingAll || selectedPaths.length === 0 || isDownloading || isDeleting}>
                 {isDownloading ? <LoaderCircle className="size-4 animate-spin" /> : <Download className="size-4" />}
                 下载所选
               </Button>
-              <Button variant="outline" className="h-8 rounded-lg border-rose-200 bg-white px-3 text-rose-600 hover:bg-rose-50" onClick={() => setDeleteMode("selected")} disabled={selectedPaths.length === 0 || isDeleting}>
+              <Button variant="outline" className="h-8 rounded-lg border-rose-200 bg-white px-3 text-rose-600 hover:bg-rose-50" onClick={() => setDeleteMode("selected")} disabled={isSelectingAll || selectedPaths.length === 0 || isDeleting}>
                 <Trash2 className="size-4" />
                 删除所选
               </Button>
@@ -1001,7 +1021,7 @@ function ImageManagerContent() {
                       >
                         <Copy className="size-4" />
                       </Button>
-                      <Checkbox className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={selectedSet.has(imageKey(item))} onCheckedChange={(checked) => togglePaths([imageKey(item)], Boolean(checked))} />
+                      <Checkbox className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={selectedSet.has(imageKey(item))} disabled={isSelectingAll || isDeleting} onCheckedChange={(checked) => togglePaths([imageKey(item)], Boolean(checked))} />
                     </div>
                   </div>
                   <div className="flex items-center justify-between gap-2">

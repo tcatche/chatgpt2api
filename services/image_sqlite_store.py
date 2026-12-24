@@ -85,10 +85,51 @@ def _rel_from_public_url(value: object) -> str:
     return ""
 
 
+def card_turns(item: dict[str, Any]) -> list[dict[str, Any]]:
+    if isinstance(item.get("turns"), list):
+        return item["turns"]
+    # 早期单轮会话直接把图片放在顶层。
+    return [item] if any(key in item for key in ("images", "sourceImage", "referenceImages")) else []
+
+
+def _has_source(image: dict[str, Any], field: str) -> bool:
+    return any(isinstance(value, str) and value for value in (image.get("url"), image.get(field)))
+
+
+def _cover_url(image: dict[str, Any], key: str) -> str:
+    url = _clean(image.get("url"))
+    if not url or url.startswith("data:"):
+        # 老会话中的内嵌原图只在卡片可见时单独读取，不写入摘要。
+        return f"inline:{key}"
+    rel = _rel_from_public_url(url)
+    if rel:
+        return f"/image-thumbnails/{rel}"
+    return url if url.startswith(("https://", "http://", "/")) else ""
+
+
+def conversation_images(turn: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
+    turn_id = _clean(turn.get("id"))
+    refs = turn.get("referenceImages")
+    if not isinstance(refs, list):
+        refs = [turn.get("sourceImage")]
+    index = 0
+    for image in refs:
+        if isinstance(image, dict) and not image.get("removed") and _has_source(image, "dataUrl"):
+            yield f"reference:{index}:{turn_id}", image
+            index += 1
+    images = turn.get("images") if isinstance(turn.get("images"), list) else []
+    for image in images:
+        if not isinstance(image, dict) or image.get("removed") or image.get("status") not in (None, "success"):
+            continue
+        if _has_source(image, "b64_json"):
+            yield f"result:{_clean(image.get('id'))}:{turn_id}", image
+
+
 def compute_conversation_summary(item: dict[str, Any]) -> dict[str, Any]:
-    turns = item.get("turns") if isinstance(item.get("turns"), list) else []
-    queued = 0
-    running = 0
+    turns = card_turns(item)
+    queued = running = count = failed = 0
+    custom = _clean(item.get("cover"))
+    chosen = reference = result = ""
     for turn in turns:
         if not isinstance(turn, dict) or turn.get("resultsDeleted"):
             continue
@@ -97,6 +138,19 @@ def compute_conversation_summary(item: dict[str, Any]) -> dict[str, Any]:
             queued += 1
         elif status == "generating":
             running += 1
+        if isinstance(turn.get("images"), list):
+            failed += sum(1 for img in turn["images"]
+                          if isinstance(img, dict) and not img.get("removed") and img.get("status") == "error")
+        for key, image in conversation_images(turn):
+            if key.startswith("reference:"):
+                if not reference:
+                    reference = _cover_url(image, key)
+            else:
+                count += 1
+                if not result:
+                    result = _cover_url(image, key)
+            if key == custom:
+                chosen = _cover_url(image, key)
     return {
         "id": _clean(item.get("id")),
         "title": _clean(item.get("title")),
@@ -105,7 +159,20 @@ def compute_conversation_summary(item: dict[str, Any]) -> dict[str, Any]:
         "updatedAt": _clean(item.get("updatedAt")),
         "turnCount": len(turns),
         "stats": {"queued": queued, "running": running},
+        "imageCount": count,
+        "failedCount": failed,
+        "pinned": item.get("pinned") is True,
+        "cover": custom if chosen else "",
+        "coverUrl": chosen or reference or result,
     }
+
+
+def update_card(item: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
+    updated = {**item, **changes}
+    summary = compute_conversation_summary(updated)
+    if changes.get("cover") and not summary["cover"]:
+        raise ValueError("所选图片已移除或不属于此会话")
+    return summary
 
 
 def compute_conversation_refs(item: dict[str, Any]) -> dict[str, list[str]]:
@@ -150,6 +217,8 @@ def build_conversation_row(owner_id: str, item: dict[str, Any]) -> tuple[str, st
     }
     updated_ts = _parse_timestamp(updated_at)
     summary = compute_conversation_summary(normalized)
+    if normalized.get("cover") and not summary["cover"]:
+        normalized.pop("cover")
     refs = compute_conversation_refs(normalized)
     return (
         owner_id,
@@ -289,6 +358,14 @@ class ImageSQLiteStore:
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value='1' ",
                 (SCHEMA_VERSION,),
             )
+            # 只回填旧版派生摘要。逐条处理，不修改原会话和更新时间。
+            rows = conn.execute(
+                "SELECT rowid, payload_json FROM image_conversations WHERE json_type(summary_json, '$.coverUrl') IS NULL"
+            )
+            for rowid, payload in rows:
+                summary = compute_conversation_summary(json.loads(payload))
+                conn.execute("UPDATE image_conversations SET summary_json=? WHERE rowid=?",
+                             (json.dumps(summary, ensure_ascii=False), rowid))
             conn.commit()
         finally:
             conn.close()
@@ -948,7 +1025,14 @@ class ImageSQLiteStore:
                 conv_id = _clean(raw.get("id"))
                 if not conv_id:
                     continue
-                row = build_conversation_row(owner_id, raw)
+                # 置顶和封面独立更新，旧标签页的全量保存不能覆盖它们。
+                existing = conn.execute(
+                    "SELECT summary_json FROM image_conversations WHERE owner_id=? AND conversation_id=?",
+                    (owner_id, conv_id),
+                ).fetchone()
+                metadata = json.loads(existing["summary_json"]) if existing else {}
+                incoming = {**raw, **{key: metadata[key] for key in ("pinned", "cover") if key in metadata}}
+                row = build_conversation_row(owner_id, incoming)
                 cur = conn.execute(
                     """
                     INSERT INTO image_conversations
@@ -1042,6 +1126,23 @@ class ImageSQLiteStore:
                 ),
             )
             return True
+
+    def update_conversation_card(self, owner_id: str, conversation_id: str, changes: dict[str, Any]) -> dict[str, Any] | None:
+        with self.connect(immediate=True) as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM image_conversations WHERE owner_id=? AND conversation_id=?",
+                (owner_id, conversation_id),
+            ).fetchone()
+            if row is None:
+                return None
+            current = json.loads(row["payload_json"])
+            summary = update_card(current, changes)
+            conn.execute(
+                "UPDATE image_conversations SET payload_json=?, summary_json=? WHERE owner_id=? AND conversation_id=?",
+                (json.dumps({**current, **changes}, ensure_ascii=False, separators=(",", ":")),
+                 json.dumps(summary, ensure_ascii=False, separators=(",", ":")), owner_id, conversation_id),
+            )
+            return summary
 
     def rename_conversation(self, owner_id: str, conversation_id: str, title: str) -> bool:
         with self.connect(immediate=True) as conn:

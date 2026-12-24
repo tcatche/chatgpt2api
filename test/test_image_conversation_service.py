@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import base64
+import io
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
+from PIL import Image
+
 from services.image_conversation_service import ImageConversationService
+from services.image_sqlite_store import ImageSQLiteStore
 
 
 OWNER = {"id": "owner-1", "name": "Owner", "role": "admin"}
@@ -48,6 +53,73 @@ def conversation(conversation_id: str, updated_at: str, title: str = "会话", t
 class ImageConversationServiceTests(unittest.TestCase):
     def make_service(self, path: Path) -> ImageConversationService:
         return ImageConversationService(path)
+
+    def test_card_settings_are_owner_scoped_and_survive_turn_and_full_saves(self):
+        for sqlite in (False, True):
+            with self.subTest(sqlite=sqlite), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "history.json"
+                store = ImageSQLiteStore(path.with_suffix(".db")) if sqlite else None
+                service = ImageConversationService(path, sqlite_store=store)
+                older = conversation("a", "2026-10-12T01:00:00Z")
+                first = older["turns"][0]
+                first["referenceImages"] = [{"url": "https://host/images/inputs/fox.png"}]
+                first["images"].extend([{"status": "error"}, {"status": "error", "removed": True}])
+                newer = conversation("b", "2026-10-15T01:00:00Z")
+                newer["turns"][0]["referenceImages"] = []
+                service.save_conversations(OWNER, [older, newer])
+                b, a = service.list_conversations(OWNER)["items"]
+                self.assertEqual(b["coverUrl"], "/image-thumbnails/a.png")
+                self.assertEqual(a["coverUrl"], "/image-thumbnails/inputs/fox.png")
+                self.assertEqual((a["imageCount"], a["failedCount"]), (1, 1))
+                self.assertIsNone(service.update_conversation_card(OTHER, "a", pinned=True))
+                with self.assertRaises(ValueError):
+                    service.update_conversation_card(OWNER, "a", cover="result:invalid:a-turn")
+                manual = service.update_conversation_card(OWNER, "a", pinned=True, cover="result:img-1:a-turn")
+                self.assertEqual(manual["coverUrl"], "/image-thumbnails/a.png")
+                self.assertEqual(manual["updatedAt"], older["updatedAt"])
+                service.save_conversations(OWNER, [older])
+                extra = turn("second")
+                extra["referenceImages"] = [{"url": "/images/inputs/next.png"}]
+                extra["images"] = [{"id": "img-2", "status": "success", "url": "/images/b.png"}]
+                service.patch_conversation_turns(OWNER, "a", [extra], updated_at="2026-10-13T04:00:00Z")
+                service = ImageConversationService(path, sqlite_store=store)
+                a, b = service.list_conversations(OWNER)["items"]
+                self.assertEqual((a["id"], a["pinned"], a["cover"], a["imageCount"]), ("a", True, manual["cover"], 2))
+                reset = service.update_conversation_card(OWNER, "a", cover="")
+                self.assertEqual(reset["coverUrl"], "/image-thumbnails/inputs/fox.png")
+                override = service.update_conversation_card(OWNER, "a", cover="reference:0:second")
+                self.assertEqual(override["coverUrl"], "/image-thumbnails/inputs/next.png")
+                service.patch_conversation_turns(OWNER, "a", [], delete_turn_ids=["second"])
+                a = service.list_conversations(OWNER)["items"][0]
+                self.assertEqual((a["cover"], a["coverUrl"]), ("", "/image-thumbnails/inputs/fox.png"))
+                self.assertFalse(service.update_conversation_card(OWNER, "a", pinned=False)["pinned"])
+
+    def test_legacy_inline_cover_only_returns_thumbnail_to_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            service = self.make_service(Path(tmp) / "history.json")
+            buf = io.BytesIO()
+            Image.new("RGB", (400, 500), "blue").save(buf, "PNG")
+            encoded = base64.b64encode(buf.getvalue()).decode()
+            record = conversation("a", "2026-10-12T01:00:00Z")
+            record["turns"][0]["referenceImages"][0]["dataUrl"] = "data:image/png;base64," + encoded
+            service.save_conversations(OWNER, [record])
+            summary = service.list_conversations(OWNER)["items"][0]
+            self.assertNotIn(encoded, json.dumps(summary))
+            self.assertIsNone(service.inline_cover(OTHER, "a"))
+            with Image.open(io.BytesIO(service.inline_cover(OWNER, "a"))) as cover:
+                self.assertEqual((cover.format, cover.size), ("WEBP", (160, 200)))
+
+    def test_sqlite_backfills_old_card_summary_without_rewriting_payload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "old.db"
+            store = ImageSQLiteStore(path)
+            store.save_conversations("owner", [conversation("a", "2026-10-12T01:00:00Z")])
+            with store.connect(immediate=True) as conn:
+                conn.execute("UPDATE image_conversations SET summary_json = '{}'")
+            before = store.get_conversation("owner", "a")
+            store = ImageSQLiteStore(path)
+            self.assertEqual(store.list_conversation_summaries("owner")[0]["imageCount"], 1)
+            self.assertEqual(store.get_conversation("owner", "a"), before)
 
     def test_save_returns_ack_and_list_returns_summaries(self):
         with tempfile.TemporaryDirectory() as tmp:

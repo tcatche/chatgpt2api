@@ -122,6 +122,21 @@ class ImageConversationsApiTests(unittest.TestCase):
         )
         self.assertEqual(self.client.get("/api/image-conversations", headers=self.headers).json()["items"], [])
 
+    def test_card_patch_validates_current_conversation_and_cover(self):
+        endpoint = "/api/image-conversations/c1/card"
+        self.assertEqual(self.client.patch(endpoint, json={"pinned": True}, headers=self.headers).status_code, 404)
+        self.client.post("/api/image-conversations", json={"conversations": [conversation()]}, headers=self.headers)
+        self.assertIn(self.client.patch(endpoint, json={"pinned": True}).status_code, (401, 403))
+        for changes in ({}, {"cover": "https://example.test/unrelated.png"}, {"cover": "result:img-1:t2"}):
+            self.assertEqual(self.client.patch(endpoint, json=changes, headers=self.headers).status_code, 400)
+        response = self.client.patch(endpoint, json={"pinned": True, "cover": "result:img-1:t1"}, headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        summary = response.json()["summary"]
+        self.assertTrue(summary["pinned"])
+        self.assertEqual(summary["coverUrl"], "/image-thumbnails/a.png")
+        self.assertNotIn("turns", summary)
+        self.assertEqual(self.client.get("/api/image-conversations", headers=self.headers).json()["items"][0], summary)
+
     def test_requires_authorization(self):
         self.assertEqual(self.client.get("/api/image-conversations").status_code, 401)
         self.assertEqual(self.client.get("/api/image-conversations/c1").status_code, 401)

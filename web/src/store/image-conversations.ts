@@ -75,6 +75,11 @@ export type ImageConversationSummary = {
   createdAt: string;
   updatedAt: string;
   turnCount: number;
+  imageCount: number;
+  failedCount: number;
+  pinned: boolean;
+  cover: string;
+  coverUrl: string;
   stats: ImageConversationStats;
 };
 
@@ -94,6 +99,11 @@ function normalizeSummary(item: ImageConversationSummary): ImageConversationSumm
     createdAt: String(item.createdAt || ""),
     updatedAt: String(item.updatedAt || ""),
     turnCount: Number(item.turnCount || 0),
+    imageCount: Number(item.imageCount || 0),
+    failedCount: Number(item.failedCount || 0),
+    pinned: Boolean(item.pinned),
+    cover: item.cover || "",
+    coverUrl: item.coverUrl || "",
     stats: {
       queued: Number(item.stats?.queued || 0),
       running: Number(item.stats?.running || 0),
@@ -161,8 +171,8 @@ function getLegacyReferenceImages(source: Record<string, unknown>): StoredRefere
         if (!image || typeof image !== "object") {
           return false;
         }
-        const candidate = image as StoredReferenceImage;
-        return hasReferenceSource(candidate);
+        const candidate = image as StoredReferenceImage & { removed?: boolean };
+        return !candidate.removed && hasReferenceSource(candidate);
       })
       .map(normalizeReferenceImage);
   }
@@ -260,13 +270,68 @@ function normalizeConversation(conversation: ImageConversation & Record<string, 
   };
 }
 
-function sortSummaries(summaries: ImageConversationSummary[]): ImageConversationSummary[] {
-  return [...summaries].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+export function sortImageConversations(summaries: ImageConversationSummary[]): ImageConversationSummary[] {
+  return [...summaries].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export type CardChanges = { pinned?: boolean; cover?: string };
+
+export async function updateConversationCard(id: string, changes: CardChanges) {
+  const result = await httpRequest<{ summary: ImageConversationSummary }>(
+    `/api/image-conversations/${encodeURIComponent(id)}/card`,
+    { method: "PATCH", body: changes },
+  );
+  return normalizeSummary(result.summary);
+}
+
+function thumbnail(url: string | undefined, key: string) {
+  if (!url || url.startsWith("data:")) return "inline:" + key;
+  const path = url.split(/[?#]/, 1)[0];
+  const index = path.indexOf("/images/");
+  return index < 0 ? url : "/image-thumbnails/" + path.slice(index + 8);
+}
+
+// 本地生成、删除或重试后立即更新卡片，不重新请求整份列表。
+export function summaryFromConversation(
+  conversation: ImageConversation, previous?: ImageConversationSummary,
+): ImageConversationSummary {
+  let imageCount = 0;
+  let failedCount = 0;
+  let reference = "";
+  let result = "";
+  let chosen = "";
+  for (const turn of conversation.turns) {
+    if (turn.resultsDeleted) continue;
+    turn.referenceImages.forEach((image, index) => {
+      if (!image.url && !image.dataUrl) return;
+      const key = `reference:${index}:${turn.id}`;
+      if (!reference) reference = thumbnail(image.url, key);
+      if (key === previous?.cover) chosen = thumbnail(image.url, key);
+    });
+    for (const image of turn.images) {
+      if (image.removed) continue;
+      if (image.status === "error") failedCount++;
+      if (image.status !== "success" || (!image.url && !image.b64_json)) continue;
+      imageCount++;
+      const key = `result:${image.id}:${turn.id}`;
+      if (!result) result = thumbnail(image.url, key);
+      if (key === previous?.cover) chosen = thumbnail(image.url, key);
+    }
+  }
+  const { id, title, model, createdAt, updatedAt } = conversation;
+  return {
+    id, title, model, createdAt, updatedAt, imageCount, failedCount,
+    pinned: previous?.pinned ?? false,
+    cover: chosen ? previous?.cover ?? "" : "",
+    coverUrl: chosen || reference || result,
+    turnCount: conversation.turns.length,
+    stats: getImageConversationStats(conversation),
+  };
 }
 
 export async function listImageConversations(): Promise<ImageConversationSummary[]> {
   const result = await httpRequest<ImageConversationSummaryResponse>("/api/image-conversations");
-  return sortSummaries((result.items || []).map(normalizeSummary));
+  return sortImageConversations((result.items || []).map(normalizeSummary));
 }
 
 export async function getImageConversation(id: string): Promise<ImageConversation | null> {

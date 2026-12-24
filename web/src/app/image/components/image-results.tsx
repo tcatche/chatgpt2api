@@ -1,13 +1,14 @@
 "use client";
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Brush, Clock3, Download, EyeOff, ImageOff, LoaderCircle, RotateCcw, Sparkles, Star, Trash2 } from "lucide-react";
+import { Brush, Clock3, Download, Ellipsis, EyeOff, ImageIcon, ImageOff, LoaderCircle, RotateCcw, Sparkles, Star, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useCachedImageSource } from "@/hooks/use-cached-image-source";
 import { getImmediateCachedImageSource, resolveCachedImage } from "@/lib/image-cache";
 import { cn } from "@/lib/utils";
-import type { ImageConversation, ImageTurn, ImageTurnStatus, StoredImage, StoredReferenceImage } from "@/store/image-conversations";
+import type { CardChanges, ImageConversation, ImageTurn, ImageTurnStatus, StoredImage, StoredReferenceImage } from "@/store/image-conversations";
 
 export type ImageLightboxItem = {
   id: string;
@@ -29,7 +30,41 @@ export type ImageLightboxGroup = {
   index: number;
 };
 
-type ImageResultsProps = {
+type CoverActions = {
+  cover: string;
+  onCardChange: (id: string, changes: CardChanges) => Promise<void>;
+};
+
+function CoverMenu({ conversationId, imageKey, cover, onCardChange }: CoverActions & {
+  conversationId: string;
+  imageKey: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const current = cover === imageKey;
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button type="button" aria-label="图片封面操作" title={current ? "当前会话封面" : "封面操作"}
+          className={cn(
+            "absolute top-1.5 right-1.5 flex size-7 items-center justify-center rounded-full bg-black/55 text-white transition hover:bg-black/75",
+            !current && "sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 sm:data-[state=open]:opacity-100",
+          )}>
+          {current ? <ImageIcon className="size-3.5" /> : <Ellipsis className="size-4" />}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-44 rounded-xl border-stone-200 p-1.5">
+        <button type="button" onClick={() => {
+          setOpen(false);
+          void onCardChange(conversationId, { cover: current ? "" : imageKey });
+        }} className="flex h-9 w-full items-center gap-2 rounded-lg px-2 text-sm hover:bg-stone-100">
+          <ImageIcon className="size-4" />{current ? "恢复默认封面" : "设为会话封面"}
+        </button>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+type ImageResultsProps = CoverActions & {
   turns: ImageTurn[];
   initialTurnId?: string;
   selectedConversation: ImageConversation | null;
@@ -185,7 +220,7 @@ const LoadingElapsedTimer = memo(function LoadingElapsedTimer({
   return <div className="px-3 py-2.5 text-[10px] text-stone-400 sm:text-[11px]">{formatElapsed(seconds)}</div>;
 });
 
-type ImageTurnCardProps = {
+type ImageTurnCardProps = CoverActions & {
   conversationId: string;
   turn: ImageTurn;
   turnIndex: number;
@@ -210,6 +245,8 @@ const ImageTurnCard = memo(function ImageTurnCard({
   favoriteUrls,
   onOpenLightbox,
   onContinueEdit,
+  cover,
+  onCardChange,
   onAnnotateImage,
   onDeletePrompt,
   onReuseTurnConfig,
@@ -254,20 +291,24 @@ const ImageTurnCard = memo(function ImageTurnCard({
                 <div className="flex flex-wrap justify-start gap-3">
                   {turn.referenceImages.map((image, index) => (
                     <div data-image-key={`reference:${index}`} key={`${turn.id}-${image.name}-${index}`} className="flex flex-col items-start gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onOpenLightbox({ turnId: turn.id, kind: "references", images: referenceLightboxImages, index })}
-                        className="group relative h-24 w-24 overflow-hidden rounded-xl bg-stone-100/60 text-left ring-1 ring-stone-200/70 transition hover:ring-stone-300"
-                        aria-label={`预览参考图 ${image.name || index + 1}`}
-                      >
-                        <img
-                          src={image.url || image.dataUrl || ""}
-                          alt={image.name || `参考图 ${index + 1}`}
-                          loading="lazy"
-                          decoding="async"
-                          className="absolute inset-0 h-full w-full object-cover transition duration-200 group-hover:scale-[1.02]"
-                        />
-                      </button>
+                      <div className="group relative size-24">
+                        <button
+                          type="button"
+                          onClick={() => onOpenLightbox({ turnId: turn.id, kind: "references", images: referenceLightboxImages, index })}
+                          className="group relative h-24 w-24 overflow-hidden rounded-xl bg-stone-100/60 text-left ring-1 ring-stone-200/70 transition hover:ring-stone-300"
+                          aria-label={`预览参考图 ${image.name || index + 1}`}
+                        >
+                          <img
+                            src={image.url || image.dataUrl || ""}
+                            alt={image.name || `参考图 ${index + 1}`}
+                            loading="lazy"
+                            decoding="async"
+                            className="absolute inset-0 h-full w-full object-cover transition duration-200 group-hover:scale-[1.02]"
+                          />
+                        </button>
+                        <CoverMenu conversationId={conversationId} imageKey={`reference:${index}:${turn.id}`}
+                          cover={cover} onCardChange={onCardChange} />
+                      </div>
                       <Button
                         variant="ghost"
                         size="sm"
@@ -317,7 +358,7 @@ const ImageTurnCard = memo(function ImageTurnCard({
                     <div
                       key={image.id}
                       data-image-key={`result:${image.id}`}
-                      className="group overflow-hidden rounded-2xl bg-white ring-1 ring-stone-200/70 transition hover:ring-stone-300/90 hover:shadow-[0_10px_40px_-24px_rgba(15,23,42,0.35)]"
+                      className="group relative overflow-hidden rounded-2xl bg-white ring-1 ring-stone-200/70 transition hover:ring-stone-300/90 hover:shadow-[0_10px_40px_-24px_rgba(15,23,42,0.35)]"
                     >
                       <LazyImage
                         src={imageSrc}
@@ -333,6 +374,8 @@ const ImageTurnCard = memo(function ImageTurnCard({
                         }}
                         onOpen={() => onOpenLightbox({ turnId: turn.id, kind: "results", images: successfulTurnImages, index: currentIndex })}
                       />
+                      <CoverMenu conversationId={conversationId} imageKey={`result:${image.id}:${turn.id}`}
+                        cover={cover} onCardChange={onCardChange} />
                       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t border-stone-100 px-3 py-2.5 text-[10px] sm:text-[11px]">
                         <div data-slot="image-result-meta" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-stone-400">
                           <span className="font-medium text-stone-500">结果 {index + 1}</span>
@@ -559,6 +602,8 @@ export const ImageResults = memo(function ImageResults({
   initialTurnId,
   onOpenLightbox,
   onContinueEdit,
+  cover,
+  onCardChange,
   onAnnotateImage,
   onDeletePrompt,
   onReuseTurnConfig,
@@ -641,6 +686,8 @@ export const ImageResults = memo(function ImageResults({
           favoriteUrls={favoriteUrls}
           onOpenLightbox={onOpenLightbox}
           onContinueEdit={onContinueEdit}
+          cover={cover}
+          onCardChange={onCardChange}
           onAnnotateImage={onAnnotateImage}
           onDeletePrompt={onDeletePrompt}
           onReuseTurnConfig={onReuseTurnConfig}

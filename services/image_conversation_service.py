@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
 import json
 import threading
 from collections.abc import Iterable, Iterator
@@ -9,9 +11,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from PIL import Image, ImageOps
+
 from services.config import DATA_DIR
 from services.image_errors import image_error_code
-from services.image_sqlite_store import ImageSQLiteStore, compute_conversation_refs, get_image_sqlite_store, is_sqlite_image_store
+from services.image_sqlite_store import (
+    ImageSQLiteStore, card_turns, compute_conversation_refs, compute_conversation_summary, conversation_images,
+    get_image_sqlite_store, is_sqlite_image_store, update_card,
+)
 from services.image_tags_service import rel_from_public_url
 
 
@@ -81,14 +88,15 @@ class ImageConversationService:
     def list_conversations(self, identity: dict[str, object]) -> dict[str, Any]:
         owner = _owner_id(identity)
         if self._sqlite is not None:
-            return {"items": self._sqlite.list_conversation_summaries(owner)}
-        with self._lock:
-            items = [
-                self._summary(item)
-                for item in self._items.values()
-                if item.get("owner_id") == owner
-            ]
-        items.sort(key=lambda item: _timestamp(item.get("updatedAt")), reverse=True)
+            items = self._sqlite.list_conversation_summaries(owner)
+        else:
+            with self._lock:
+                items = [
+                    compute_conversation_summary(item)
+                    for item in self._items.values()
+                    if item.get("owner_id") == owner
+                ]
+        items.sort(key=lambda item: (bool(item.get("pinned")), _timestamp(item.get("updatedAt"))), reverse=True)
         return {"items": items}
 
     def _reference_rows(self) -> list[dict[str, Any]]:
@@ -389,6 +397,8 @@ class ImageConversationService:
                 current = self._items.get(key)
                 if current is not None and _timestamp(current.get("updatedAt")) > _timestamp(incoming.get("updatedAt")):
                     continue
+                if current:
+                    incoming.update(pinned=current.get("pinned", False), cover=current.get("cover", ""))
                 self._items[key] = incoming
                 self._write_item_locked(key, incoming)
                 saved += 1
@@ -460,6 +470,60 @@ class ImageConversationService:
             self._write_item_locked(key, updated)
         return {"ok": True, "found": True}
 
+    def update_conversation_card(
+        self, identity: dict[str, object], conversation_id: str, *, pinned: bool | None = None, cover: str | None = None,
+    ) -> dict[str, Any] | None:
+        owner = _owner_id(identity)
+        conv_id = _clean(conversation_id)
+        changes = {k: v for k, v in (("pinned", pinned), ("cover", cover)) if v is not None}
+        if not changes:
+            raise ValueError("请选择要更新的卡片设置")
+        if self._sqlite is not None:
+            return self._sqlite.update_conversation_card(owner, conv_id, changes)
+        key = _conversation_key(owner, conv_id)
+        with self._lock:
+            current = self._items.get(key)
+            if current is None:
+                return None
+            summary = update_card(current, changes)
+            updated = {**current, **changes}
+            self._write_item_locked(key, updated)
+            self._items[key] = updated
+            return summary
+
+    def inline_cover(self, identity: dict[str, object], conversation_id: str) -> bytes | None:
+        """仅兼容早期把图片内嵌在会话中的记录。普通图片直接使用缩略图服务。"""
+        owner = _owner_id(identity)
+        if self._sqlite is not None:
+            item = self._sqlite.get_conversation(owner, conversation_id)
+        else:
+            with self._lock:
+                item = self._items.get(_conversation_key(owner, conversation_id))
+        if not item:
+            return None
+        url = compute_conversation_summary(item)["coverUrl"]
+        if not url.startswith("inline:"):
+            return None
+        for turn in card_turns(item):
+            if not isinstance(turn, dict) or turn.get("resultsDeleted"):
+                continue
+            for key, image in conversation_images(turn):
+                if url != f"inline:{key}":
+                    continue
+                data = image.get("url") or image.get("dataUrl") or image.get("b64_json")
+                if not isinstance(data, str):
+                    return None
+                try:
+                    raw = base64.b64decode(data.split(",", 1)[-1], validate=True)
+                    with Image.open(io.BytesIO(raw)) as source:
+                        source.thumbnail((160, 200), Image.Resampling.LANCZOS)
+                        output = io.BytesIO()
+                        ImageOps.exif_transpose(source).save(output, format="WEBP", quality=80)
+                        return output.getvalue()
+                except (ValueError, OSError, Image.DecompressionBombError):
+                    return None
+        return None
+
     def rename_conversation(self, identity: dict[str, object], conversation_id: str, title: str) -> dict[str, Any]:
         owner = _owner_id(identity)
         conv_id = _clean(conversation_id)
@@ -498,29 +562,6 @@ class ImageConversationService:
                 self._items.pop(key, None)
                 self._delete_item_file_locked(key)
         return {"ok": True}
-
-    @staticmethod
-    def _summary(item: dict[str, Any]) -> dict[str, Any]:
-        turns = item.get("turns") if isinstance(item.get("turns"), list) else []
-        queued = 0
-        running = 0
-        for turn in turns:
-            if not isinstance(turn, dict) or turn.get("resultsDeleted"):
-                continue
-            status = _clean(turn.get("status"))
-            if status == "queued":
-                queued += 1
-            elif status == "generating":
-                running += 1
-        return {
-            "id": _clean(item.get("id")),
-            "title": _clean(item.get("title")),
-            "model": _clean(item.get("model")),
-            "createdAt": _clean(item.get("createdAt")),
-            "updatedAt": _clean(item.get("updatedAt")),
-            "turnCount": len(turns),
-            "stats": {"queued": queued, "running": running},
-        }
 
     @staticmethod
     def _public(item: dict[str, Any]) -> dict[str, Any]:

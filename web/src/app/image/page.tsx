@@ -45,6 +45,10 @@ import {
   patchImageConversationTurns,
   renameImageConversation,
   saveImageConversation,
+  sortImageConversations,
+  summaryFromConversation,
+  updateConversationCard,
+  type CardChanges,
   type ImageConversation,
   type ImageConversationMode,
   type ImageConversationSummary,
@@ -152,6 +156,14 @@ type PendingBatch = {
   conversationId: string;
   targetConversation: ImageConversation | null;
 };
+
+function showImageAction(message: string) {
+  toast.success(message, {
+    duration: 1500,
+    position: window.matchMedia("(max-width: 639px)").matches ? "bottom-center" : "top-center",
+    style: { pointerEvents: "none" },
+  });
+}
 
 function formatConversationTime(value: string) {
   const date = new Date(value);
@@ -373,22 +385,6 @@ function pickFallbackConversationId(conversations: ImageConversationSummary[]) {
     (conversation) => conversation.stats.queued + conversation.stats.running > 0,
   );
   return activeConversation?.id ?? conversations[0]?.id ?? null;
-}
-
-function sortImageConversations(conversations: ImageConversationSummary[]) {
-  return [...conversations].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-}
-
-function summaryFromConversation(conversation: ImageConversation): ImageConversationSummary {
-  return {
-    id: conversation.id,
-    title: conversation.title,
-    model: conversation.model,
-    createdAt: conversation.createdAt,
-    updatedAt: conversation.updatedAt,
-    turnCount: conversation.turns.length,
-    stats: getImageConversationStats(conversation),
-  };
 }
 
 function deriveTurnStatus(turn: ImageTurn): Pick<ImageTurn, "status" | "error"> {
@@ -983,16 +979,15 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
   }, [selectedConversation?.id, selectedConversation?.updatedAt, selectedConversation?.turns.length, scrollResultsToLatest, isConversationLoading]);
 
   useEffect(() => {
-    if (typeof window === "undefined") {
-      return;
-    }
+    // 等历史列表恢复选中项后再写入，避免首次渲染把上次会话清掉。
+    if (isLoadingHistory || typeof window === "undefined") return;
 
     if (selectedConversationId) {
       window.localStorage.setItem(ACTIVE_CONVERSATION_STORAGE_KEY, selectedConversationId);
     } else {
       window.localStorage.removeItem(ACTIVE_CONVERSATION_STORAGE_KEY);
     }
-  }, [selectedConversationId]);
+  }, [isLoadingHistory, selectedConversationId]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -1040,14 +1035,18 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     if (selectedConversationIdRef.current === conversation.id) {
       setActiveConversation(conversation);
     }
-    const nextSummary = summaryFromConversation(conversation);
     const prevSummary = conversationsRef.current.find((item) => item.id === conversation.id);
+    const nextSummary = summaryFromConversation(conversation, prevSummary);
     if (
       prevSummary &&
       prevSummary.title === nextSummary.title &&
       prevSummary.model === nextSummary.model &&
       prevSummary.updatedAt === nextSummary.updatedAt &&
       prevSummary.turnCount === nextSummary.turnCount &&
+      prevSummary.imageCount === nextSummary.imageCount &&
+      prevSummary.failedCount === nextSummary.failedCount &&
+      prevSummary.cover === nextSummary.cover &&
+      prevSummary.coverUrl === nextSummary.coverUrl &&
       prevSummary.stats.queued === nextSummary.stats.queued &&
       prevSummary.stats.running === nextSummary.stats.running
     ) {
@@ -1083,7 +1082,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         setActiveConversation(recovered);
       }
       const nextConversations = sortImageConversations([
-        summaryFromConversation(recovered),
+        summaryFromConversation(recovered, conversationsRef.current.find((item) => item.id === id)),
         ...conversationsRef.current.filter((item) => item.id !== recovered.id),
       ]);
       conversationsRef.current = nextConversations;
@@ -1410,6 +1409,27 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     [persistConversation],
   );
 
+  const pendingCards = useRef(new Set<string>());
+  const handleCardChange = useCallback(async (id: string, changes: CardChanges) => {
+    if (pendingCards.current.has(id)) return;
+    pendingCards.current.add(id);
+    try {
+      const { pinned, cover, coverUrl } = await updateConversationCard(id, changes);
+      const next = conversationsRef.current.map((item) => {
+        if (item.id !== id) return item;
+        return changes.cover === undefined ? { ...item, pinned } : { ...item, cover, coverUrl };
+      });
+      conversationsRef.current = sortImageConversations(next);
+      setConversations(conversationsRef.current);
+      if (changes.cover !== undefined) showImageAction(cover ? "已设为会话封面" : "已恢复默认封面");
+      else showImageAction(pinned ? "会话已置顶" : "已取消置顶");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "更新会话卡片失败");
+    } finally {
+      pendingCards.current.delete(id);
+    }
+  }, []);
+
   const handleRenameConversation = async (id: string, title: string) => {
     const updatedAt = new Date().toISOString();
     const nextConversations = conversations.map((item) =>
@@ -1523,9 +1543,8 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         setSelectedConversationId(conversationId);
         setReferenceImages((prev) => [...prev, nextReference]);
         setMaskImages([]);
-        setImagePrompt("");
         textareaRef.current?.focus();
-        toast.success("已加入当前参考图，继续输入描述即可编辑");
+        showImageAction("已加入参考图");
       } catch (error) {
         const message = error instanceof Error ? error.message : "读取结果图失败";
         toast.error(message);
@@ -1549,7 +1568,6 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
 
       if (drawingDialog.mode === "sketch") {
         setReferenceImages((current) => [...current, storedDrawing]);
-        setImagePrompt("");
         textareaRef.current?.focus();
         toast.success("草图已加入参考图，请描述希望生成的完整画面");
         return;
@@ -1565,7 +1583,6 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
       setSelectedConversationId(drawingDialog.conversationId);
       setReferenceImages([source]);
       setMaskImages([storedDrawing]);
-      setImagePrompt("");
       textareaRef.current?.focus();
       toast.success("标注区域已应用，请描述需要如何修改");
     },
@@ -2541,7 +2558,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
 
   return (
     <>
-      <section className="fixed inset-x-0 bottom-0 top-[calc(2.5rem+1px+env(safe-area-inset-top))] mx-auto grid min-h-0 w-full max-w-[1380px] grid-cols-1 gap-1 overflow-hidden px-0 pb-[calc(env(safe-area-inset-bottom)+0.25rem)] sm:static sm:h-[calc(100dvh-4.25rem)] sm:gap-3 sm:px-3 sm:pb-6 lg:grid-cols-[240px_minmax(0,1fr)]">
+      <section className="fixed inset-x-0 bottom-0 top-[calc(2.5rem+1px+env(safe-area-inset-top))] mx-auto grid min-h-0 w-full max-w-[1380px] grid-cols-1 gap-1 overflow-hidden px-0 pb-[calc(env(safe-area-inset-bottom)+0.25rem)] sm:static sm:h-[calc(100dvh-4.25rem)] sm:gap-3 sm:px-3 sm:pb-6 lg:grid-cols-[270px_minmax(0,1fr)] xl:grid-cols-[294px_minmax(0,1fr)]">
         <div className="hidden h-full min-h-0 border-r border-stone-200/70 pr-3 lg:block">
           <ImageSidebar
             conversations={conversations}
@@ -2550,6 +2567,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
             onCreateDraft={handleCreateDraft}
             onSelectConversation={setSelectedConversationId}
             onDeleteConversation={openDeleteConversationConfirm}
+            onCardChange={handleCardChange}
             onRenameConversation={handleRenameConversation}
             formatConversationTime={formatConversationTime}
           />
@@ -2577,6 +2595,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
                   setIsHistoryOpen(false);
                 }}
                 onDeleteConversation={openDeleteConversationConfirm}
+                onCardChange={handleCardChange}
                 onRenameConversation={handleRenameConversation}
                 formatConversationTime={formatConversationTime}
                 hideActionButtons
@@ -2646,6 +2665,8 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
                   initialTurnId={sourceTarget.current?.turnId}
                   onOpenLightbox={openLightbox}
                   onContinueEdit={handleContinueEdit}
+                  onCardChange={handleCardChange}
+                  cover={conversations.find((item) => item.id === selectedConversationId)?.cover ?? ""}
                   onAnnotateImage={handleAnnotateImage}
                   onDeletePrompt={openDeleteTurnConfirm}
                   onReuseTurnConfig={handleReuseTurnConfig}

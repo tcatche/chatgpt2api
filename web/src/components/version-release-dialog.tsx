@@ -71,7 +71,7 @@ export function VersionReleaseDialog({ className }: { className?: string }) {
                   {checking ? "检查中..." : "检查更新"}
                 </button>
               }
-              footer={<DockerBuildBadge status={dockerBuild} />}
+              footer={hasNewVersion ? <DockerBuildBadge status={dockerBuild} /> : null}
             />
           </div>
           <div className="max-h-[56vh] space-y-5 overflow-y-auto pr-1">

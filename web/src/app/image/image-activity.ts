@@ -11,7 +11,7 @@ export const ERROR_LABELS = {
   no_image_generated: "未生成图片",
   image_fetch_failed: "图片获取失败",
   upstream_failure: "上游服务异常",
-  cancelled: "主动取消",
+  cancelled: "用户终止",
   unknown: "其他错误",
 } as const;
 
@@ -36,7 +36,7 @@ export function retryReason(turn: ImageTurn, image: StoredImage): ErrorReason | 
   if (code && code !== "unknown" && Object.hasOwn(ERROR_LABELS, code)) return code as ErrorReason;
   if (code && Object.hasOwn(ERROR_ALIASES, code)) return ERROR_ALIASES[code]!;
   const message = image.error ?? "";
-  if (/已取消|主动取消|\bcancell?ed\b/i.test(message)) return "cancelled";
+  if (/已取消|主动取消|用户终止|\bcancell?ed\b/i.test(message)) return "cancelled";
   if (/敏感词|审核未通过|内容违规|内容政策|内容策略|违反.{0,12}使用政策|content[_ -]polic(?:y|ies)|moderation[_ -]blocked|safety system|rejected by upstream policy/i.test(message)) return "content_rejected";
   if (/参考图|遮罩图|reference image|invalid_image/i.test(message)) return "reference_error";
   if (/gateway timeout|(?:^\s*|(?:HTTP(?:\/[\d.]+)?|status(?:[_ ]code)?|响应码|状态码|请求失败|HTTP错误|error)\s*[:：=]?\s*)5\d\d\b/i.test(message)) return "upstream_failure";
@@ -53,7 +53,7 @@ export function retryReason(turn: ImageTurn, image: StoredImage): ErrorReason | 
 
 export type ImageFilter = "all" | "loading" | "queued" | "running" | "success" | "error" | "favorite";
 
-function loadingState(turn: ImageTurn, image: StoredImage) {
+export function loadingState(turn: ImageTurn, image: StoredImage) {
   return image.taskStatus ?? (turn.status === "queued" ? "queued" : "running");
 }
 

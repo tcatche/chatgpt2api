@@ -4,7 +4,7 @@ import re
 
 # Order matters: the timeout explanation may mention throttling as a possible cause.
 _ERROR_PATTERNS = [
-    ("cancelled", r"已取消|主动取消|\bcancell?ed\b"),
+    ("cancelled", r"已取消|主动取消|用户终止|\bcancell?ed\b"),
     ("content_rejected", r"敏感词|审核未通过|内容违规|内容政策|内容策略|违反.{0,12}使用政策|content[_ -]polic(?:y|ies)|moderation[_ -]blocked|safety system|rejected by upstream policy"),
     ("reference_error", r"参考图|遮罩图|reference image|invalid_image"),
     ("upstream_failure", r"gateway timeout|(?:^\s*|(?:HTTP(?:/[\d.]+)?|status(?:[_ ]code)?|响应码|状态码|请求失败|HTTP错误|error)\s*[:：=]?\s*)5\d\d\b"),

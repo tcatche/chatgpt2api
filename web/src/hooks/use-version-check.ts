@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import webConfig from "@/constants/common-env";
@@ -86,52 +86,64 @@ export function useVersionCheck() {
   const [latestVersion, setLatestVersion] = useState(currentVersion);
   const [releases, setReleases] = useState<ReleaseInfo[]>(localReleases);
   const [checking, setChecking] = useState(false);
+  const activeCheck = useRef<AbortController | null>(null);
   const [dockerBuild, setDockerBuild] = useState<DockerBuildStatus>({ state: "idle" });
   const [open, setOpen] = useState(false);
   const hasNewVersion = isNewerVersion(latestVersion, currentVersion);
 
   const checkLatestRelease = useCallback(
     async (showMessage = false) => {
+      activeCheck.current?.abort();
+      const controller = new AbortController();
+      activeCheck.current = controller;
+      const { signal } = controller;
       setChecking(true);
-      setDockerBuild((prev) => ({ ...prev, state: "checking" }));
+      setDockerBuild({ state: "idle" });
       try {
-        const [versionResponse, changelogResponse, runsResponse] = await Promise.all([
-          fetch(latestVersionUrl, { cache: "no-store" }),
-          fetch(latestChangelogUrl, { cache: "no-store" }),
-          fetch(dockerWorkflowRunsUrl, {
-            cache: "no-store",
-            headers: { Accept: "application/vnd.github+json" },
-          }).catch(() => null),
+        const [versionResponse, changelogResponse] = await Promise.all([
+          fetch(latestVersionUrl, { cache: "no-store", signal }),
+          fetch(latestChangelogUrl, { cache: "no-store", signal }),
         ]);
         if (!versionResponse.ok || !changelogResponse.ok) throw new Error();
         const [version, changelog] = await Promise.all([
           versionResponse.text(),
           changelogResponse.text(),
         ]);
+        if (signal.aborted) return;
         const resolvedVersion = version.trim() || currentVersion;
         setLatestVersion(resolvedVersion);
         if (changelog.trim()) setReleases(parseChangelog(changelog));
 
-        if (runsResponse && runsResponse.ok) {
+        if (isNewerVersion(resolvedVersion, currentVersion)) {
+          setDockerBuild({ state: "checking" });
           try {
+            const runsResponse = await fetch(dockerWorkflowRunsUrl, {
+              cache: "no-store",
+              headers: { Accept: "application/vnd.github+json" },
+              signal,
+            });
+            if (!runsResponse.ok) throw new Error();
             const payload = (await runsResponse.json()) as { workflow_runs?: WorkflowRun[] };
+            if (signal.aborted) return;
             const runs = Array.isArray(payload.workflow_runs) ? payload.workflow_runs : [];
             setDockerBuild(resolveDockerBuildStatus(runs, resolvedVersion));
           } catch {
+            if (signal.aborted) return;
             setDockerBuild({ state: "error" });
           }
-        } else {
-          setDockerBuild({ state: "error" });
         }
 
         if (showMessage) toast.success("已获取最新版本信息");
       } catch {
+        if (signal.aborted) return;
         setLatestVersion(currentVersion);
         setReleases(localReleases);
-        setDockerBuild({ state: "error" });
         if (showMessage) toast.error("获取最新版本信息失败");
       } finally {
-        setChecking(false);
+        if (!signal.aborted) {
+          activeCheck.current = null;
+          setChecking(false);
+        }
       }
     },
     [currentVersion, localReleases],

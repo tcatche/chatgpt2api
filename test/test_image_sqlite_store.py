@@ -217,21 +217,21 @@ class ImageSQLiteStoreTests(unittest.TestCase):
         self.assertNotIn("u1:t1", service._tasks)
         self.assertNotIn("u1:t2", service._tasks)
 
-        # 取消运行中的任务后立即从活跃内存释放，且迟到的成功结果不得覆盖数据库取消状态
+        # 运行中只更新内存，不能根据数据库里仍为 queued 的状态误停。
         service.submit_generation(identity, client_task_id="t-slow", prompt="slow", model="gpt-image-2", size="1024x1024")
         self.assertTrue(started_event.wait(timeout=2.0))
         cancel_res = service.cancel_tasks(identity, ["t-slow"])
-        self.assertEqual(cancel_res["cancelled"], 1)
-        self.assertNotIn("u1:t-slow", service._tasks)
+        self.assertEqual(cancel_res["cancelled"], 0)
+        self.assertEqual(cancel_res["skipped"], 1)
+        self.assertEqual(service._tasks["u1:t-slow"]["status"], "running")
         release_event.set()
         self.assertTrue(finished_event.wait(timeout=2.0))
         service._queue.join()
         db_after_cancel = store.get_task("u1", "t-slow")
         self.assertIsNotNone(db_after_cancel)
-        self.assertEqual(db_after_cancel["status"], "error")
-        self.assertEqual(db_after_cancel["error"], "已取消")
-
-        self.assertNotIn("u1:t1", service._tasks)
+        self.assertEqual(db_after_cancel["status"], "success")
+        self.assertEqual(db_after_cancel["data"][0]["url"], "http://app.test/images/2026/12/18/a.webp")
+        self.assertNotIn("u1:t-slow", service._tasks)
 
         # 重启恢复：未完成任务标 error 并同步更新 updated_ts，不会被保留期立刻清理掉
         store.upsert_task({

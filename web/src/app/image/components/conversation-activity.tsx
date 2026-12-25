@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Star } from "lucide-react";
+import { LoaderCircle, Square, Star } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import type { ImageConversation } from "@/store/image-conversations";
@@ -11,11 +11,13 @@ const filters = [
   ["all", "全部"], ["loading", "进行中"], ["success", "成功"], ["error", "失败"], ["favorite", "收藏"],
 ] as const;
 
-export function ConversationActivity({ conversation, favorites, filter, onChange }: {
+export function ConversationActivity({ conversation, favorites, filter, onChange, stopping, onStopQueued }: {
   conversation: ImageConversation;
   favorites: Record<string, boolean>;
   filter: ImageFilter;
   onChange: (filter: ImageFilter) => void;
+  stopping: boolean;
+  onStopQueued: (conversationId: string) => Promise<void>;
 }) {
   const { counts, batches } = useMemo(() => imageActivity(conversation, favorites), [conversation, favorites]);
   const active = useMemo(() => Array.from(batches.keys()).filter((id) => {
@@ -79,6 +81,15 @@ export function ConversationActivity({ conversation, favorites, filter, onChange
             <button type="button" className={progress.error ? "text-rose-500" : ""} onClick={() => onChange("error")}>失败 {progress.error}</button>
             <button type="button" onClick={() => onChange("running")}>生成中 {progress.running}</button>
             <button type="button" onClick={() => onChange("queued")}>排队 {progress.queued}</button>
+            {progress.queued > 0 && (
+              <button type="button" disabled={stopping}
+                onClick={() => void onStopQueued(conversation.id)}
+                title="只停止当前会话的排队任务，生成中的任务会继续完成"
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2 font-medium text-rose-600 hover:bg-rose-100 disabled:opacity-60 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-300">
+                {stopping ? <LoaderCircle className="size-3 animate-spin" /> : <Square className="size-2.5 fill-current" />}
+                {stopping ? "停止中…" : "停止排队"}
+              </button>
+            )}
           </div>
           <div role="progressbar" aria-label="当前批次完成进度" aria-valuenow={percent} className="h-1 overflow-hidden rounded-full bg-stone-200 dark:bg-white/10">
             <div className="h-full rounded-full bg-sky-500 transition-[width]" style={{ width: `${percent}%` }} />

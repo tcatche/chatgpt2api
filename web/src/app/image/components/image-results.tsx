@@ -67,6 +67,7 @@ function CoverMenu({ conversationId, imageKey, cover, onCardChange }: CoverActio
 type ImageResultsProps = CoverActions & {
   turns: ImageTurn[];
   initialTurnId?: string;
+  keepFromTurnId?: string;
   selectedConversation: ImageConversation | null;
   onOpenLightbox: (group: ImageLightboxGroup) => void;
   onContinueEdit: (conversationId: string, image: StoredImage | StoredReferenceImage) => void;
@@ -600,6 +601,7 @@ export const ImageResults = memo(function ImageResults({
   selectedConversation,
   turns,
   initialTurnId,
+  keepFromTurnId,
   onOpenLightbox,
   onContinueEdit,
   cover,
@@ -659,7 +661,10 @@ export const ImageResults = memo(function ImageResults({
   if (turns.length === 0) {
     return <p className="py-12 text-center text-sm text-stone-400">当前筛选下没有图片</p>;
   }
-  const hiddenTurnCount = Math.max(0, turns.length - visibleTurnCount);
+  // 浏览历史时保留已展开的首轮，避免尾部追加任务把顶部的轮次挤出渲染范围。
+  const keepIndex = keepFromTurnId ? turns.findIndex((turn) => turn.id === keepFromTurnId) : -1;
+  const defaultStart = Math.max(0, turns.length - visibleTurnCount);
+  const hiddenTurnCount = keepIndex < 0 ? defaultStart : Math.min(defaultStart, keepIndex);
   const visibleTurns = turns.slice(hiddenTurnCount);
 
   return (
@@ -671,7 +676,7 @@ export const ImageResults = memo(function ImageResults({
             variant="outline"
             size="sm"
             className="rounded-full border-stone-200 bg-white px-4 text-xs text-stone-600 shadow-none hover:bg-stone-50"
-            onClick={() => setVisibleTurnCount((current) => current + LOAD_MORE_TURNS_STEP)}
+            onClick={() => setVisibleTurnCount(visibleTurns.length + LOAD_MORE_TURNS_STEP)}
           >
             加载更早的 {Math.min(LOAD_MORE_TURNS_STEP, hiddenTurnCount)} 轮（还有 {hiddenTurnCount} 轮）
           </Button>

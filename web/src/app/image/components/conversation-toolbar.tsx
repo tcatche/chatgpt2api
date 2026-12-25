@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, Download, Ellipsis, ListChecks, LoaderCircle, RotateCcw, SlidersHorizontal, Square, Star } from "lucide-react";
+import { ChevronDown, Download, Ellipsis, ListChecks, LoaderCircle, Replace, RotateCcw, SlidersHorizontal, Square, Star } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -11,7 +11,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { cn } from "@/lib/utils";
 import type { ImageConversation, ImageTurn } from "@/store/image-conversations";
 
-import { ERROR_LABELS, retryReason, type ErrorReason } from "../image-activity";
+import { RetryPromptEditor, type EditedRetry, type RetrySource } from "./retry-prompt-editor";
+import { ERROR_LABELS, loadingState, retryReason, type ErrorReason } from "../image-activity";
 
 const defaultReasons: ErrorReason[] = ["quota_exhausted", "no_available_account", "network_error"];
 
@@ -183,9 +184,11 @@ export type ConversationToolbarProps = {
   /** 已收藏的图片 url 表，用于统计和重生成收藏图 */
   favoriteUrls?: Record<string, boolean>;
   onBatchRegenerate: (conversationId: string, turnIds: string[]) => void | Promise<void>;
+  onRetryEdited: (conversationId: string, items: EditedRetry[]) => Promise<boolean>;
   onBatchRegenerateErrors: (conversationId: string, imageIds?: ReadonlySet<string>) => void | Promise<void>;
   onBatchRegenerateFavorites: (conversationId: string) => void | Promise<void>;
-  onCancelTasks: (conversationId: string) => void | Promise<void>;
+  stopping: boolean;
+  onStopQueued: (conversationId: string) => Promise<void>;
   formatConversationTime: (value: string) => string;
   className?: string;
 };
@@ -195,13 +198,16 @@ export const ConversationToolbar = memo(function ConversationToolbar({
   favoriteUrls = {},
   onBatchRegenerate,
   onBatchRegenerateErrors,
+  onRetryEdited,
   onBatchRegenerateFavorites,
-  onCancelTasks,
+  stopping,
+  onStopQueued,
   formatConversationTime,
   className,
 }: ConversationToolbarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [retryOpen, setRetryOpen] = useState(false);
+  const [replaceSources, setReplaceSources] = useState<RetrySource[] | null>(null);
   const [reasons, setReasons] = useState<ErrorReason[]>(defaultReasons);
   const [showDetails, setShowDetails] = useState(false);
   const [selectedDetails, setSelectedDetails] = useState<Set<string>>(new Set());
@@ -212,8 +218,6 @@ export const ConversationToolbar = memo(function ConversationToolbar({
   const [batchSubmitting, setBatchSubmitting] = useState(false);
   // ref 同步锁：state 更新要等重渲染，连点两下时靠这个挡住第二次
   const batchLockRef = useRef(false);
-  const [cancelSubmitting, setCancelSubmitting] = useState(false);
-  const cancelLockRef = useRef(false);
 
   useEffect(() => {
     if (!batchOpen) return;
@@ -228,6 +232,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
     errorTurnIds,
     errorImageCount,
     activeImageCount,
+    queuedImageCount,
     favoriteImageCount,
   } = useMemo(() => {
     if (!conversation) {
@@ -237,6 +242,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
         errorTurnIds: [] as string[],
         errorImageCount: 0,
         activeImageCount: 0,
+        queuedImageCount: 0,
         favoriteImageCount: 0,
       };
     }
@@ -245,6 +251,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
     const nextErrorTurnIds: string[] = [];
     let nextErrorImageCount = 0;
     let nextActiveImageCount = 0;
+    let nextQueuedImageCount = 0;
     let nextFavoriteImageCount = 0;
 
     for (const turn of conversation.turns) {
@@ -253,8 +260,9 @@ export const ConversationToolbar = memo(function ConversationToolbar({
       let turnHasError = turn.status === "error";
 
       for (const image of turn.images) {
-        if (image.status === "loading") {
+        if (image.status === "loading" && !turn.resultsDeleted && !image.removed) {
           nextActiveImageCount += 1;
+          if (loadingState(turn, image) === "queued") nextQueuedImageCount += 1;
         } else if (image.status === "error") {
           turnHasError = true;
           if (retryReason(turn, image)) {
@@ -280,6 +288,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
       errorTurnIds: nextErrorTurnIds,
       errorImageCount: nextErrorImageCount,
       activeImageCount: nextActiveImageCount,
+      queuedImageCount: nextQueuedImageCount,
       favoriteImageCount: nextFavoriteImageCount,
     };
   }, [conversation, favoriteUrls]);
@@ -351,6 +360,38 @@ export const ConversationToolbar = memo(function ConversationToolbar({
     }
   };
 
+  const openPromptEditor = () => {
+    // 固定本次预览范围，后续才失败的图片不自动加入。
+    const sources: RetrySource[] = [];
+    conversation.turns.forEach((turn, index) => {
+      if (turn.promptDeleted) return;
+      const failed = turn.images.filter((image) => retryReason(turn, image));
+      if (!failed.length) return;
+      sources.push({
+        turnId: turn.id,
+        turnNumber: index + 1,
+        original: turn.prompt,
+        imageIds: failed.map((image) => image.id),
+        canOverwrite: failed.length === turn.images.length,
+        hasTimeout: failed.some((image) => retryReason(turn, image) === "timeout"),
+      });
+    });
+    setMenuOpen(false);
+    if (sources.length) setReplaceSources(sources);
+  };
+
+  const handleRetryEdited = async (items: EditedRetry[]) => {
+    if (batchLockRef.current || !items.length) return;
+    batchLockRef.current = true;
+    setBatchSubmitting(true);
+    try {
+      if (await onRetryEdited(conversation.id, items)) setReplaceSources(null);
+    } finally {
+      batchLockRef.current = false;
+      setBatchSubmitting(false);
+    }
+  };
+
   const handleBatchRegenerateFavorites = async () => {
     if (batchLockRef.current || favoriteImageCount === 0) return;
     batchLockRef.current = true;
@@ -380,19 +421,6 @@ export const ConversationToolbar = memo(function ConversationToolbar({
     }
   };
 
-  const handleCancelTasks = async () => {
-    if (cancelLockRef.current || activeImageCount === 0) return;
-    cancelLockRef.current = true;
-    setCancelSubmitting(true);
-    try {
-      await onCancelTasks(conversation.id);
-      setMenuOpen(false);
-    } finally {
-      cancelLockRef.current = false;
-      setCancelSubmitting(false);
-    }
-  };
-
   const normalizedQuery = batchQuery.trim().toLowerCase();
   const indexedTurns = conversation.turns
     .map((turn, turnIndex) => ({ turn, turnIndex }))
@@ -415,7 +443,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
             title="会话操作与导出"
             aria-label="会话操作与导出"
           >
-            {batchSubmitting || cancelSubmitting ? (
+            {batchSubmitting || stopping ? (
               <LoaderCircle className="size-3 animate-spin sm:size-3.5" />
             ) : (
               <Ellipsis className="size-3 sm:size-3.5" />
@@ -430,22 +458,25 @@ export const ConversationToolbar = memo(function ConversationToolbar({
           <div className="px-2.5 pb-1 pt-1 text-[10px] font-medium uppercase tracking-wide text-stone-400">
             批量与任务
           </div>
-          {activeImageCount > 0 ? (
+          {queuedImageCount > 0 ? (
             <button
               type="button"
-              disabled={cancelSubmitting}
-              onClick={() => void handleCancelTasks()}
+              disabled={stopping}
+              onClick={() => {
+                setMenuOpen(false);
+                void onStopQueued(conversation.id);
+              }}
               className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left text-rose-600 transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-45"
             >
               <span className="mt-0.5">
-                {cancelSubmitting ? <LoaderCircle className="size-3.5 animate-spin" /> : <Square className="size-3.5" />}
+                {stopping ? <LoaderCircle className="size-3.5 animate-spin" /> : <Square className="size-3.5" />}
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block text-xs font-medium">
-                  取消进行中任务（{activeImageCount}）
+                  停止排队（{queuedImageCount}）
                 </span>
                 <span className="mt-0.5 block text-[11px] leading-4 text-rose-400">
-                  保留提示词与参考图，之后可重试
+                  生成中的任务继续完成，排队任务可稍后重试
                 </span>
               </span>
             </button>
@@ -484,6 +515,18 @@ export const ConversationToolbar = memo(function ConversationToolbar({
             <span>
               <span className="block text-xs font-medium">按失败原因重试…</span>
               <span className="mt-0.5 block text-[11px] text-stone-400">多选失败原因，确认张数后重新提交</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            disabled={errorImageCount === 0 || batchSubmitting}
+            onClick={openPromptEditor}
+            className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-stone-100 disabled:opacity-45 disabled:hover:bg-transparent"
+          >
+            <Replace className="mt-0.5 size-3.5 text-sky-600" />
+            <span>
+              <span className="block text-xs font-medium">批量替换提示词…</span>
+              <span className="mt-0.5 block text-[11px] text-stone-400">预览改动，按轮次重试失败图片</span>
             </span>
           </button>
           <button
@@ -558,10 +601,33 @@ export const ConversationToolbar = memo(function ConversationToolbar({
         </PopoverContent>
       </Popover>
 
-      <Dialog open={retryOpen} onOpenChange={setRetryOpen}>
-        <DialogContent className="w-[min(94vw,420px)] rounded-2xl">
+      <Dialog open={!!replaceSources} onOpenChange={(open) => {
+        if (!open && !batchSubmitting) setReplaceSources(null);
+      }}>
+        <DialogContent showCloseButton={!batchSubmitting} className="flex max-h-[90dvh] w-[min(94vw,640px)] flex-col overflow-hidden rounded-2xl p-4 sm:p-6">
+          {replaceSources && (
+            <RetryPromptEditor
+              sources={replaceSources}
+              submitting={batchSubmitting}
+              onCancel={() => setReplaceSources(null)}
+              onRetry={handleRetryEdited}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={retryOpen} onOpenChange={(open) => { if (!batchSubmitting) setRetryOpen(open); }}>
+        <DialogContent showCloseButton={!batchSubmitting} className="w-[min(94vw,460px)] rounded-2xl p-4 sm:p-6">
           <DialogHeader>
             <DialogTitle>按失败原因重试</DialogTitle>
+            <div className="mt-1 flex items-center justify-between text-xs text-stone-500">
+              已选 {selectedFailures.size} / {errorImageCount} 张
+              <button type="button" className="text-sky-700 dark:text-sky-300" onClick={() => {
+                const all = selectedFailures.size === errorImageCount;
+                setReasons(all ? [] : [...failureGroups.keys()].filter((key) => key !== "unknown"));
+                setSelectedDetails(new Set(all ? [] : details.keys()));
+              }}>{selectedFailures.size === errorImageCount ? "清空选择" : "全选失败图片"}</button>
+            </div>
           </DialogHeader>
           <div className="max-h-[48dvh] min-w-0 space-y-1 overflow-y-auto">
             {(Object.keys(ERROR_LABELS) as ErrorReason[]).map((reason) => {
@@ -634,8 +700,8 @@ export const ConversationToolbar = memo(function ConversationToolbar({
             仅重新提交当前会话中勾选的失败图片，会消耗额度。
             {failureGroups.has("timeout") ? "超时任务可能仍在生成，重新提交可能会重复出图。" : null}
           </p>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setRetryOpen(false)}>取消</Button>
+          <DialogFooter className="flex-row flex-wrap justify-end">
+            <Button variant="outline" disabled={batchSubmitting} onClick={() => setRetryOpen(false)}>取消</Button>
             <Button disabled={!selectedFailures.size || batchSubmitting} onClick={() => void handleBatchRegenerateErrors(selectedFailures)}>
               确认重试 {selectedFailures.size} 张
             </Button>

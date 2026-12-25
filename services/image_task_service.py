@@ -26,7 +26,7 @@ TASK_STATUS_SUCCESS = "success"
 TASK_STATUS_ERROR = "error"
 TERMINAL_STATUSES = {TASK_STATUS_SUCCESS, TASK_STATUS_ERROR}
 UNFINISHED_STATUSES = {TASK_STATUS_QUEUED, TASK_STATUS_RUNNING}
-TASK_CANCELLED_MESSAGE = "已取消"
+TASK_CANCELLED_MESSAGE = "用户终止"
 # 过期任务清理的最小间隔：轮询与提交都会触发，必须节流，否则每次请求都要扫全库
 CLEANUP_INTERVAL_SECS = 60.0
 
@@ -366,7 +366,8 @@ class ImageTaskService:
             return {"items": items, "missing_ids": missing_ids}
 
     def cancel_tasks(self, identity: dict[str, object], task_ids: list[str]) -> dict[str, Any]:
-        """取消当前用户的未完成任务：排队中的不再执行，运行中的结果作废。"""
+        """仅停止尚未开始的任务，和 worker 启动任务时共用同一把锁。"""
+        task_ids = list(dict.fromkeys(filter(None, map(_clean, task_ids))))
         owner = _owner_id(identity)
         cancelled = 0
         skipped = 0
@@ -378,24 +379,21 @@ class ImageTaskService:
             db_lookup: dict[str, dict[str, Any]] = {}
             if self._sqlite is not None:
                 miss_in_mem = [
-                    _clean(raw_id) for raw_id in task_ids
-                    if _clean(raw_id) and _task_key(owner, _clean(raw_id)) not in self._tasks
+                    task_id for task_id in task_ids if _task_key(owner, task_id) not in self._tasks
                 ]
                 if miss_in_mem:
                     db_lookup = self._sqlite.get_tasks_by_ids(owner, miss_in_mem)
             to_cancel_db: list[dict[str, Any]] = []
             cancelled_keys: list[str] = []
-            for raw_id in task_ids:
-                task_id = _clean(raw_id)
-                if not task_id:
-                    continue
+            for task_id in task_ids:
                 key = _task_key(owner, task_id)
                 task = self._tasks.get(key) or db_lookup.get(task_id)
                 if task is None:
                     missing_ids.append(task_id)
                     skipped += 1
                     continue
-                if task.get("status") not in UNFINISHED_STATUSES:
+                # running 仅记录在内存，不能根据 SQLite 中的旧 queued 状态取消其他进程的任务。
+                if key not in self._tasks or task.get("status") != TASK_STATUS_QUEUED:
                     skipped += 1
                     continue
                 updated_task = {

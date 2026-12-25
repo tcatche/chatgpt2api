@@ -11,6 +11,7 @@ from unittest import mock
 from fastapi import HTTPException
 
 from services.config import config
+from services.image_sqlite_store import ImageSQLiteStore
 from services.image_task_service import ImageTaskService
 from services.image_errors import image_error_code
 from services.protocol.conversation import ImageGenerationError
@@ -61,6 +62,7 @@ class ImageTaskServiceTests(unittest.TestCase):
             ("Connection reset by peer", "network_error"),
             ("未找到参考图", "reference_error"),
             ("已取消", "cancelled"),
+            ("用户终止", "cancelled"),
             ("非常抱歉，生成的图片可能违反了我们的内容政策。如果你认为此判断有误，请重试或修改提示语。", "content_rejected"),
             ("Image generation was rejected by upstream policy.", "content_rejected"),
             ("上游仅返回文本，未生成图片", "no_image_generated"),
@@ -421,10 +423,58 @@ class ImageTaskServiceTests(unittest.TestCase):
 
             task = service.list_tasks(OWNER, ["second"])["items"][0]
             self.assertEqual(task["status"], "error")
-            self.assertEqual(task["error"], "已取消")
+            self.assertEqual(task["error"], "用户终止")
             self.assertEqual(calls, ["first"])
 
-    def test_cancel_running_task_discards_late_result(self):
+    def test_stop_queued_preserves_started_tasks_and_allows_new_retry_ids(self):
+        for sqlite in (False, True):
+            with (
+                self.subTest(sqlite=sqlite), tempfile.TemporaryDirectory() as tmp,
+                mock.patch.dict(config.data, {"image_max_concurrency": 1}),
+            ):
+                started = threading.Event()
+                release = threading.Event()
+                calls = []
+
+                def handler(payload):
+                    calls.append(payload["prompt"])
+                    if payload["prompt"] == "first":
+                        started.set()
+                        release.wait(4)
+                    return {"data": [{"url": "/images/ok.png"}]}
+
+                store = ImageSQLiteStore(Path(tmp) / "history.db") if sqlite else None
+                service = ImageTaskService(Path(tmp) / "tasks.json", generation_handler=handler, sqlite_store=store)
+
+                def submit(task_id, prompt):
+                    return service.submit_generation(OWNER, client_task_id=task_id, prompt=prompt,
+                                                     model="gpt-image-2", size=None, base_url="http://local.test")
+
+                submit("a", "first")
+                submit("b", "second")
+                submit("c", "unselected")
+                try:
+                    self.assertTrue(started.wait(2))
+                    self.assertEqual(service.cancel_tasks(OTHER_OWNER, ["b"])["cancelled"], 0)
+                    result = service.cancel_tasks(OWNER, ["a", "b", "b", "missing"])
+                    self.assertEqual(result["cancelled_ids"], ["b"])
+                    self.assertEqual(result["missing_ids"], ["missing"])
+                    self.assertEqual(result["skipped"], 2)
+                    self.assertEqual(service.cancel_tasks(OWNER, ["b"])["cancelled"], 0)
+                    self.assertEqual(submit("b", "second")["error_code"], "cancelled")
+                finally:
+                    release.set()
+                self.assertEqual(wait_for_task(service, OWNER, "a", "success")["data"][0]["url"], "/images/ok.png")
+                wait_for_task(service, OWNER, "c", "success")
+                self.assertEqual(calls, ["first", "unselected"])
+                task = wait_for_task(service, OWNER, "b", "error")
+                self.assertEqual((task["error"], task["error_code"]), ("用户终止", "cancelled"))
+                self.assertEqual(service.cancel_tasks(OWNER, ["a"])["cancelled"], 0)
+                submit("retry-b", "second")
+                wait_for_task(service, OWNER, "retry-b", "success")
+                self.assertEqual(calls, ["first", "unselected", "second"])
+
+    def test_cancel_running_task_keeps_result(self):
         started = threading.Event()
         gate = threading.Event()
 
@@ -440,14 +490,12 @@ class ImageTaskServiceTests(unittest.TestCase):
             wait_for_task(service, OWNER, "running-task", "running")
 
             result = service.cancel_tasks(OWNER, ["running-task"])
-            self.assertEqual(result["cancelled"], 1)
             gate.set()
-            time.sleep(0.15)
-
-            task = service.list_tasks(OWNER, ["running-task"])["items"][0]
-            self.assertEqual(task["status"], "error")
-            self.assertEqual(task["error"], "已取消")
-            self.assertEqual(task["data"], [])
+            self.assertEqual(result["cancelled"], 0)
+            self.assertEqual(result["skipped"], 1)
+            self.assertEqual(result["missing_ids"], [])
+            task = wait_for_task(service, OWNER, "running-task", "success")
+            self.assertEqual(task["data"], [{"url": "http://example.test/image.png"}])
 
     def test_cancel_tasks_only_affects_owner(self):
         started = threading.Event()

@@ -114,8 +114,9 @@ let pollAbortController: AbortController | null = null;
 // 批量重新生成产生的轮次带此前缀，便于「撤销上次批量」精确清理
 const BATCH_REGENERATE_ID_PREFIX = "batch-regen-";
 
-// 任务状态轮询：正常 2 秒一次；连续失败后降频重试，避免一次网关抖动就把整批任务判死。
+// 任务状态轮询：前台 2 秒一次，后台标签页降频为 10 秒并在切回前台时立即唤醒；连续失败后降频重试。
 const TASK_POLL_INTERVAL_MS = 2000;
+const TASK_POLL_HIDDEN_INTERVAL_MS = 10000;
 const TASK_POLL_SLOW_RETRY_AFTER = 10;
 const TASK_POLL_SLOW_RETRY_DELAY_MS = 10000;
 const TASK_POLL_GIVE_UP_AFTER = 60;
@@ -381,6 +382,26 @@ function sleep(ms: number) {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
+function sleepWithVisibility(ms: number) {
+  if (typeof document === "undefined") {
+    return sleep(ms);
+  }
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      resolve();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        finish();
+      }
+    };
+    const timer = window.setTimeout(finish, ms);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  });
+}
+
 function pickFallbackConversationId(conversations: ImageConversationSummary[]) {
   const activeConversation = conversations.find(
     (conversation) => conversation.stats.queued + conversation.stats.running > 0,
@@ -514,6 +535,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
   const conversationsRef = useRef<ImageConversationSummary[]>([]);
   const hydratedConversationsRef = useRef<Map<string, ImageConversation>>(new Map());
   const hydratingConversationsRef = useRef<Map<string, Promise<ImageConversation | null>>>(new Map());
+  const hydrateConversationRef = useRef<((id: string) => Promise<ImageConversation | null>) | null>(null);
   const loadCancelledRef = useRef(false);
   const resultsViewportRef = useRef<HTMLDivElement>(null);
   const lastConversationIdRef = useRef<string | null>(null);
@@ -749,20 +771,33 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
       setImageQuality(storedQuality || "auto");
       setImageCount(storedCount ? clampImageCount(storedCount) : "1");
 
-      const items = await listImageConversations();
-      if (loadCancelledRef.current) {
-        return;
-      }
-
-      conversationsRef.current = items;
-      setConversations(items);
       const storedConversationId =
         typeof window !== "undefined" ? window.localStorage.getItem(ACTIVE_CONVERSATION_STORAGE_KEY) : null;
       const params = new URLSearchParams(window.location.search);
       const sourceId = params.get("conversation");
       const turnId = params.get("turn");
+      const preloadId = (sourceId || storedConversationId || "").trim();
+      if (preloadId) {
+        // 与会话列表并行预加载目标会话，避免首屏多等一轮往返
+        void hydrateConversationRef.current?.(preloadId).catch(() => null);
+      }
+
+      const items = await listImageConversations();
+      if (loadCancelledRef.current) {
+        return;
+      }
+
+      // 若并行预加载比列表更早返回并恢复了任务状态，先将最新摘要合入列表再排序和选中
+      const mergedItems = sortImageConversations(
+        items.map((item) => {
+          const cached = hydratedConversationsRef.current.get(item.id);
+          return cached ? summaryFromConversation(cached, item) : item;
+        }),
+      );
+      conversationsRef.current = mergedItems;
+      setConversations(mergedItems);
       if (sourceId && turnId) {
-        if (items.some((item) => item.id === sourceId)) {
+        if (mergedItems.some((item) => item.id === sourceId)) {
           sourceTarget.current = {
             conversationId: sourceId,
             turnId,
@@ -774,9 +809,9 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         toast.message("来源会话已删除或不可访问");
       }
       const nextSelectedConversationId =
-        (storedConversationId && items.some((conversation) => conversation.id === storedConversationId)
+        (storedConversationId && mergedItems.some((conversation) => conversation.id === storedConversationId)
           ? storedConversationId
-          : null) ?? pickFallbackConversationId(items);
+          : null) ?? pickFallbackConversationId(mergedItems);
       setSelectedConversationId(nextSelectedConversationId);
     } catch (error) {
       const message = error instanceof Error ? error.message : "读取会话记录失败";
@@ -1067,42 +1102,49 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     setConversations(nextConversations);
   }, [putHydratedConversation]);
 
-  const hydrateConversation = useCallback(async (id: string): Promise<ImageConversation | null> => {
-    const cached = hydratedConversationsRef.current.get(id);
-    if (cached) {
-      putHydratedConversation(cached);
-      return cached;
-    }
-    const inFlight = hydratingConversationsRef.current.get(id);
-    if (inFlight) {
-      return inFlight;
-    }
-    const task = (async () => {
-      const loaded = await getImageConversation(id);
-      if (!loaded) {
-        return null;
+  const hydrateConversation = useCallback(
+    async (id: string): Promise<ImageConversation | null> => {
+      const cached = hydratedConversationsRef.current.get(id);
+      if (cached) {
+        putHydratedConversation(cached);
+        return cached;
       }
-      // 恢复中断的轮次 / 同步任务状态（仅针对该会话）
-      const recovered = await recoverConversationHistory(loaded);
-      putHydratedConversation(recovered);
-      if (selectedConversationIdRef.current === recovered.id) {
-        setActiveConversation(recovered);
+      const inFlight = hydratingConversationsRef.current.get(id);
+      if (inFlight) {
+        return inFlight;
       }
-      const nextConversations = sortImageConversations([
-        summaryFromConversation(recovered, conversationsRef.current.find((item) => item.id === id)),
-        ...conversationsRef.current.filter((item) => item.id !== recovered.id),
-      ]);
-      conversationsRef.current = nextConversations;
-      setConversations(nextConversations);
-      return recovered;
-    })();
-    hydratingConversationsRef.current.set(id, task);
-    try {
-      return await task;
-    } finally {
-      hydratingConversationsRef.current.delete(id);
-    }
-  }, [putHydratedConversation]);
+      const task = (async () => {
+        const loaded = await getImageConversation(id);
+        if (!loaded) {
+          return null;
+        }
+        // 恢复中断的轮次 / 同步任务状态（仅针对该会话）
+        const recovered = await recoverConversationHistory(loaded);
+        putHydratedConversation(recovered);
+        if (selectedConversationIdRef.current === recovered.id) {
+          setActiveConversation(recovered);
+        }
+        const prevSummary = conversationsRef.current.find((item) => item.id === recovered.id);
+        if (prevSummary) {
+          const nextConversations = sortImageConversations([
+            summaryFromConversation(recovered, prevSummary),
+            ...conversationsRef.current.filter((item) => item.id !== recovered.id),
+          ]);
+          conversationsRef.current = nextConversations;
+          setConversations(nextConversations);
+        }
+        return recovered;
+      })();
+      hydratingConversationsRef.current.set(id, task);
+      try {
+        return await task;
+      } finally {
+        hydratingConversationsRef.current.delete(id);
+      }
+    },
+    [putHydratedConversation],
+  );
+  hydrateConversationRef.current = hydrateConversation;
 
   const persistConversationDelta = useCallback(
     async (prev: ImageConversation | null, next: ImageConversation) => {
@@ -1928,10 +1970,13 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
             break;
           }
 
+          const isHidden = typeof document !== "undefined" && document.visibilityState === "hidden";
           const waitMs = consecutiveErrors >= TASK_POLL_SLOW_RETRY_AFTER
             ? TASK_POLL_SLOW_RETRY_DELAY_MS
-            : TASK_POLL_INTERVAL_MS;
-          await sleep(waitMs);
+            : isHidden
+              ? TASK_POLL_HIDDEN_INTERVAL_MS
+              : TASK_POLL_INTERVAL_MS;
+          await sleepWithVisibility(waitMs);
           try {
             const taskList = await fetchImageTasks(loadingTaskIds);
             consecutiveErrors = 0;
@@ -2193,15 +2238,35 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         const additions: ImageTurn[] = [];
         for (const item of items) {
           const ids = new Set(item.imageIds);
-          const count = ids.size;
-          const matchesSelection = (turn: ImageTurn | undefined): turn is ImageTurn =>
-            !!turn && !turn.promptDeleted && turn.prompt === item.original &&
-            (!item.overwrite || turn.images.length === count) &&
-            turn.images.filter((image) => ids.has(image.id) && retryReason(turn, image)).length === count;
+          const count = item.scope === "failed" ? ids.size : Math.max(1, Math.floor(item.count));
+          const matchesSelection = (turn: ImageTurn | undefined): turn is ImageTurn => {
+            if (!turn || turn.promptDeleted || turn.prompt !== item.original) return false;
+            if (item.scope === "failed") {
+              return (
+                ids.size > 0 &&
+                ids.size === item.count &&
+                (!item.overwrite || turn.images.length === item.count) &&
+                turn.images.filter((image) => ids.has(image.id) && retryReason(turn, image)).length === item.count
+              );
+            }
+            if (item.overwrite || turn.resultsDeleted) return false;
+            if (Math.max(1, turn.count || turn.images.length || 1) !== item.count) return false;
+            if (item.scope === "success") {
+              return turn.images.some((image) => image.status === "success" && !image.removed);
+            }
+            if (item.scope === "favorite") {
+              return turn.images.some(
+                (image) => image.status === "success" && !image.removed && Boolean(favoriteUrls[image.url ?? ""]),
+              );
+            }
+            return turn.images.some(
+              (image) => (image.status === "success" && !image.removed) || Boolean(retryReason(turn, image)),
+            );
+          };
           const source = sources.get(item.turnId);
           if (!count || !matchesSelection(source) || (item.overwrite && !matchesSelection(saved.get(item.turnId))) ||
               !item.prompt.trim() || item.prompt === item.original) {
-            toast.error("提示词或失败任务已变化，请刷新会话后重新选择");
+            toast.error("提示词或任务状态已变化，请刷新会话后重新选择");
             return false;
           }
 
@@ -2236,7 +2301,11 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
           });
           void runConversationQueue(conversationId);
         }
-        toast.success(`已提交 ${total} 张，覆盖 ${replacements.size} 轮，追加 ${additions.length} 轮`);
+        toast.success(
+          replacements.size > 0
+            ? `已提交 ${total} 张，覆盖 ${replacements.size} 轮，追加 ${additions.length} 轮`
+            : `已提交 ${total} 张，追加 ${additions.length} 轮`,
+        );
         return true;
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "保存替换后的任务失败");
@@ -2245,7 +2314,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         actionLocksRef.current.delete(lockKey);
       }
     },
-    [applyHydratedConversation, runConversationQueue],
+    [applyHydratedConversation, favoriteUrls, runConversationQueue],
   );
 
   // 批量重跑失败图：只把 status=error 的单张结果换成 loading，成功的结果不动

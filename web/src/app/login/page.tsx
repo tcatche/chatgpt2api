@@ -10,6 +10,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { HeaderActions } from "@/components/header-actions";
 import { login } from "@/lib/api";
+import { invalidateValidatedAuthSession } from "@/lib/auth-session";
 import { useRedirectIfAuthenticated } from "@/lib/use-auth-guard";
 import { getDefaultRouteForRole, setStoredAuthSession } from "@/store/auth";
 
@@ -29,6 +30,7 @@ export default function LoginPage() {
     setIsSubmitting(true);
     try {
       const data = await login(normalizedAuthKey);
+      invalidateValidatedAuthSession();
       await setStoredAuthSession({
         key: normalizedAuthKey,
         role: data.role,

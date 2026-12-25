@@ -10,8 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetClose, SheetContent, SheetFooter, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import webConfig from "@/constants/common-env";
-import { fetchAccounts, fetchThirdPartyApps, type Account, type ThirdPartyAppsSettings } from "@/lib/api";
-import { getValidatedAuthSession } from "@/lib/auth-session";
+import { fetchAccountsSummary, fetchThirdPartyApps, type ThirdPartyAppsSettings } from "@/lib/api";
+import { getValidatedAuthSession, invalidateValidatedAuthSession } from "@/lib/auth-session";
 import { cn } from "@/lib/utils";
 import { clearStoredAuthSession, type StoredAuthSession } from "@/store/auth";
 
@@ -44,7 +44,7 @@ export function TopNav() {
   const [session, setSession] = useState<StoredAuthSession | null | undefined>(undefined);
   const [thirdPartyApps, setThirdPartyApps] = useState<ThirdPartyAppsSettings | null>(null);
   const [isCanvasDialogOpen, setIsCanvasDialogOpen] = useState(false);
-  const [accounts, setAccounts] = useState<Account[] | null>(null);
+  const [availableQuota, setAvailableQuota] = useState<number | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -99,25 +99,31 @@ export function TopNav() {
     };
   }, [session]);
 
-  // 号池管理右上角的额度角标：窗口聚焦或页面切换时刷新，不做高频轮询
+  // 号池管理右上角的额度角标：改用轻量汇总接口，窗口聚焦时 30 秒节流刷新
   useEffect(() => {
     if (!session || session.role !== "admin") {
-      setAccounts(null);
+      setAvailableQuota(null);
       return;
     }
     let active = true;
-    const load = async () => {
+    let lastLoadedAt = 0;
+    const load = async (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastLoadedAt < 30_000) {
+        return;
+      }
+      lastLoadedAt = now;
       try {
-        const data = await fetchAccounts();
+        const data = await fetchAccountsSummary();
         if (active) {
-          setAccounts(data.items);
+          setAvailableQuota(data.available_quota);
         }
       } catch {
         // 额度读取失败时保留上一次的数值
       }
     };
-    const handleFocus = () => void load();
-    void load();
+    const handleFocus = () => void load(false);
+    void load(true);
     window.addEventListener("focus", handleFocus);
     return () => {
       active = false;
@@ -125,13 +131,8 @@ export function TopNav() {
     };
   }, [session]);
 
-  const availableQuota = accounts
-    ? accounts
-        .filter((account) => account.status !== "禁用")
-        .reduce((sum, account) => sum + Math.max(0, account.quota), 0)
-    : null;
-
   const handleLogout = async () => {
+    invalidateValidatedAuthSession();
     await clearStoredAuthSession();
     router.replace("/login");
   };

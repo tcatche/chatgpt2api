@@ -147,11 +147,11 @@ def create_router(app_version: str) -> APIRouter:
         return {"items": await run_in_threadpool(image_conversation_service.image_sources, identity, path.strip())}
 
     @router.get("/images/{image_path:path}", include_in_schema=False)
-    async def get_image(image_path: str):
+    def get_image(image_path: str):
         return get_image_response(image_path)
 
     @router.get("/image-thumbnails/{image_path:path}", include_in_schema=False)
-    async def get_image_thumbnail(image_path: str):
+    def get_image_thumbnail(image_path: str):
         return get_thumbnail_response(image_path)
 
     @router.post("/api/images/delete")
@@ -167,7 +167,7 @@ def create_router(app_version: str) -> APIRouter:
         )
 
     @router.post("/api/images/download")
-    async def download_images_endpoint(body: ImageDownloadRequest, authorization: str | None = Header(default=None)):
+    def download_images_endpoint(body: ImageDownloadRequest, authorization: str | None = Header(default=None)):
         require_admin(authorization)
         buf = download_images_zip(body.paths)
         return StreamingResponse(
@@ -177,12 +177,12 @@ def create_router(app_version: str) -> APIRouter:
         )
 
     @router.get("/api/images/download/{image_path:path}")
-    async def download_single_image_endpoint(image_path: str, authorization: str | None = Header(default=None)):
+    def download_single_image_endpoint(image_path: str, authorization: str | None = Header(default=None)):
         require_admin(authorization)
         return get_image_download_response(image_path)
 
     @router.get("/api/logs")
-    async def get_logs(type: str = "", start_date: str = "", end_date: str = "", authorization: str | None = Header(default=None)):
+    def get_logs(type: str = "", start_date: str = "", end_date: str = "", authorization: str | None = Header(default=None)):
         require_admin(authorization)
         return {"items": log_service.list(type=type.strip(), start_date=start_date.strip(), end_date=end_date.strip())}
 

@@ -378,8 +378,18 @@ export async function login(authKey: string) {
   });
 }
 
+export type AccountSummaryResponse = {
+  available_quota: number;
+  active: number;
+  total: number;
+};
+
 export async function fetchAccounts() {
   return httpRequest<AccountListResponse>("/api/accounts");
+}
+
+export async function fetchAccountsSummary() {
+  return httpRequest<AccountSummaryResponse>("/api/accounts/summary");
 }
 
 export async function fetchModels() {

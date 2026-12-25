@@ -1,6 +1,7 @@
 import axios, {AxiosError, type AxiosRequestConfig} from "axios";
 
 import webConfig from "@/constants/common-env";
+import { invalidateValidatedAuthSession } from "@/lib/auth-session";
 import {clearStoredAuthSession, getStoredAuthKey} from "@/store/auth";
 
 type RequestConfig = AxiosRequestConfig & {
@@ -61,8 +62,17 @@ request.interceptors.response.use(
         const status = error.response?.status;
         const shouldRedirect = (error.config as RequestConfig | undefined)?.redirectOnUnauthorized !== false;
         if (status === 401 && shouldRedirect && typeof window !== "undefined") {
+            const reqHeaders = error.config?.headers as Record<string, unknown> | undefined;
+            const rawAuth = String(reqHeaders?.Authorization || reqHeaders?.authorization || "").trim();
+            const failedKey = rawAuth.toLowerCase().startsWith("bearer ") ? rawAuth.slice(7).trim() : "";
+            const currentKey = await getStoredAuthKey();
+            // 仅当 401 属于当前登录账号（或本地已无密钥）时清会话，避免旧账号延迟 401 误清新账号
+            if (currentKey && failedKey !== currentKey) {
+                return Promise.reject(new Error("登录状态已切换"));
+            }
             // Avoid redirect loop — only redirect if not already on /login
             if (!window.location.pathname.startsWith("/login")) {
+                invalidateValidatedAuthSession();
                 await clearStoredAuthSession();
                 window.location.replace("/login");
                 // Return a never-resolving promise to prevent further error handling

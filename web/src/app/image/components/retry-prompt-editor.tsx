@@ -7,24 +7,39 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 import type { ReplacementResult, ReplacementRule } from "../prompt-replace.worker";
 
+export type ReplaceScope = "failed" | "success" | "favorite" | "all";
 export type RetrySource = {
   turnId: string;
   turnNumber: number;
   original: string;
+  count: number;
   imageIds: string[];
   canOverwrite: boolean;
   hasTimeout: boolean;
 };
-export type EditedRetry = RetrySource & { prompt: string; overwrite: boolean };
+export type EditedRetry = RetrySource & {
+  prompt: string;
+  overwrite: boolean;
+  scope: ReplaceScope;
+};
+export type ReplaceSourcesByScope = Record<ReplaceScope, RetrySource[]>;
 
 type Props = {
-  sources: RetrySource[];
+  sourcesByScope: ReplaceSourcesByScope;
   submitting: boolean;
   onCancel: () => void;
   onRetry: (items: EditedRetry[]) => Promise<void>;
 };
+
+const SCOPES: Array<{ key: ReplaceScope; label: string }> = [
+  { key: "failed", label: "失败" },
+  { key: "success", label: "成功" },
+  { key: "favorite", label: "收藏" },
+  { key: "all", label: "全部" },
+];
 
 const emptyRule = { find: "", replacement: "", regex: false };
 const pageSize = 8;
@@ -53,14 +68,28 @@ function PromptComparison({ original, prompt }: EditedRetry) {
   );
 }
 
-export function RetryPromptEditor({ sources, submitting, onCancel, onRetry }: Props) {
-  const [overwrite, setOverwrite] = useState(true);
+export function RetryPromptEditor({ sourcesByScope, submitting, onCancel, onRetry }: Props) {
+  const [scope, setScope] = useState<ReplaceScope>(
+    () => SCOPES.find((item) => sourcesByScope[item.key].length > 0)?.key ?? "failed",
+  );
+  const [overwritePref, setOverwritePref] = useState(true);
   const [rules, setRules] = useState<ReplacementRule[]>([emptyRule]);
   const [result, setResult] = useState<ReplacementResult | null>(null);
   const [excluded, setExcluded] = useState(new Set<string>());
   const [page, setPage] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
+  const sources = sourcesByScope[scope];
+  const canChooseOverwrite = scope === "failed";
+  const effectiveOverwrite = canChooseOverwrite && overwritePref;
   const incomplete = rules.some((rule) => !rule.find);
+
+  function changeScope(next: ReplaceScope) {
+    if (next === scope) return;
+    setScope(next);
+    setResult(null);
+    setExcluded(new Set());
+    setPage(0);
+  }
 
   function changeRules(next: ReplacementRule[]) {
     setResult(null);
@@ -73,7 +102,7 @@ export function RetryPromptEditor({ sources, submitting, onCancel, onRetry }: Pr
   }
 
   useEffect(() => {
-    if (incomplete) return;
+    if (incomplete || !sources.length) return;
     let worker: Worker | undefined;
     let timeout: number | undefined;
     const finish = (data: ReplacementResult) => {
@@ -102,45 +131,87 @@ export function RetryPromptEditor({ sources, submitting, onCancel, onRetry }: Pr
 
   const matches: EditedRetry[] = [];
   let blank = 0;
-  result?.prompts.forEach((prompt, index) => {
-    const item = sources[index];
-    if (prompt === item.original) return;
-    if (!prompt.trim()) blank++;
-    else matches.push({ ...item, prompt, overwrite: overwrite && item.canOverwrite });
-  });
+  if (result && result.prompts.length === sources.length) {
+    result.prompts.forEach((prompt, index) => {
+      const item = sources[index];
+      if (prompt === item.original) return;
+      if (!prompt.trim()) blank++;
+      else matches.push({ ...item, prompt, scope, overwrite: effectiveOverwrite && item.canOverwrite });
+    });
+  }
   const selected = matches.filter((item) => !excluded.has(item.turnId));
-  const count = selected.reduce((sum, item) => sum + item.imageIds.length, 0);
+  const count = selected.reduce((sum, item) => sum + item.count, 0);
   const overwriteCount = selected.filter((item) => item.overwrite).length;
   const appendCount = selected.length - overwriteCount;
   const pageCount = Math.ceil(matches.length / pageSize);
-  const status = incomplete ? "请填好每条规则的查找内容" : !result ? "正在预览…"
-    : result.error || (matches.length ? "匹配 " + matches.length + " 轮，已选 " + selected.length + " 轮" : "没有可重试的改动");
+  const status = !sources.length ? "当前范围没有可替换的提示词"
+    : incomplete ? "请填好每条规则的查找内容"
+    : !result ? "正在预览…"
+    : result.error || (matches.length ? "匹配 " + matches.length + " 轮，已选 " + selected.length + " 轮" : "没有可提交的改动");
 
   return (
     <>
       <DialogHeader>
         <DialogTitle>批量替换提示词</DialogTitle>
         <p className="text-xs leading-5 text-stone-500">
-          仅重试当前会话中提示词有改动的失败图片。规则按顺序替换全部匹配项，区分大小写。
+          按所选范围替换提示词并重新生成，仅提交提示词有改动的轮次。规则按顺序替换全部匹配项，区分大小写。
         </p>
       </DialogHeader>
       <div ref={listRef} className="min-h-0 space-y-3 overflow-y-auto px-1 pb-1">
         <fieldset disabled={submitting} className="min-w-0 space-y-2">
           <div className="space-y-1.5 pb-1">
-            <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm font-medium">
-              <label className="flex cursor-pointer items-center gap-1.5">
-                <input type="radio" name="retry-mode" checked={overwrite} onChange={() => setOverwrite(true)} />
+            <div className="flex flex-wrap items-center gap-1.5 text-xs" role="group" aria-label="替换范围">
+              <span className="mr-1 text-stone-500">替换范围</span>
+              {SCOPES.map(({ key, label }) => {
+                const active = scope === key;
+                const turnCount = sourcesByScope[key].length;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={active}
+                    disabled={!active && turnCount === 0}
+                    onClick={() => changeScope(key)}
+                    className={cn(
+                      "inline-flex h-7 items-center gap-1 rounded-full border px-2.5 transition disabled:cursor-not-allowed disabled:opacity-45",
+                      active
+                        ? "border-stone-900 bg-stone-900 text-white dark:border-white dark:bg-white dark:text-stone-900"
+                        : "border-stone-200 bg-white text-stone-600 hover:bg-stone-50 dark:border-white/15 dark:bg-transparent dark:text-stone-300 dark:hover:bg-white/10",
+                    )}
+                  >
+                    {label}
+                    <span className="tabular-nums opacity-80">{turnCount}轮</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex flex-wrap gap-x-5 gap-y-2 pt-1 text-sm font-medium">
+              <label className={cn("flex items-center gap-1.5", canChooseOverwrite ? "cursor-pointer" : "cursor-not-allowed opacity-50")}>
+                <input
+                  type="radio"
+                  name="retry-mode"
+                  disabled={!canChooseOverwrite}
+                  checked={effectiveOverwrite}
+                  onChange={() => setOverwritePref(true)}
+                />
                 覆盖原提示词
               </label>
               <label className="flex cursor-pointer items-center gap-1.5">
-                <input type="radio" name="retry-mode" checked={!overwrite} onChange={() => setOverwrite(false)} />
+                <input
+                  type="radio"
+                  name="retry-mode"
+                  checked={!effectiveOverwrite}
+                  onChange={() => setOverwritePref(false)}
+                />
                 保留原提示词
               </label>
             </div>
             <p className="text-xs leading-5 text-stone-500">
-              {overwrite
-                ? "整轮全部失败时原地重试，原提示词会被替换。其余轮次自动追加，保留原图和记录。"
-                : "在当前会话追加新轮次，原提示词和失败记录均保留。"}
+              {!canChooseOverwrite
+                ? "仅「失败」范围支持覆盖原提示词，当前范围将在会话中追加新轮次（按原轮次设定张数生成）。"
+                : effectiveOverwrite
+                  ? "整轮全部失败时原地重试，原提示词会被替换。其余轮次自动追加，保留原图和记录。"
+                  : "在当前会话追加新轮次，原提示词和失败记录均保留。"}
             </p>
           </div>
           {rules.map((rule, i) => (
@@ -196,9 +267,9 @@ export function RetryPromptEditor({ sources, submitting, onCancel, onRetry }: Pr
                   else next.add(item.turnId);
                   return next;
                 })} />
-              第 {item.turnNumber} 轮 · {item.imageIds.length} 张
+              第 {item.turnNumber} 轮 · {item.count} 张
               <span className={item.overwrite ? "ml-auto text-amber-700 dark:text-amber-400" : "ml-auto text-sky-700 dark:text-sky-300"}>
-                {item.overwrite ? "覆盖" : overwrite ? "自动追加" : "追加"}
+                {item.overwrite ? "覆盖" : effectiveOverwrite ? "自动追加" : "追加"}
               </span>
             </label>
             <PromptComparison {...item} />
@@ -220,14 +291,19 @@ export function RetryPromptEditor({ sources, submitting, onCancel, onRetry }: Pr
       </div>
       <div className="space-y-3 border-t pt-3">
         <p className="text-xs leading-5 text-stone-500">
-          {count > 0 && <span className="font-medium">覆盖 {overwriteCount} 轮，追加 {appendCount} 轮。</span>}
-          沿用原参考图和参数，重试会消耗额度。
+          {count > 0 && (
+            <span className="font-medium">
+              {overwriteCount > 0 ? `覆盖 ${overwriteCount} 轮，追加 ${appendCount} 轮。` : `追加 ${appendCount} 轮。`}
+            </span>
+          )}
+          沿用原参考图和参数，{scope === "failed" ? "重试" : "重新生成"}会消耗额度。
           {selected.some((item) => item.hasTimeout) && "超时任务可能重复出图。"}
         </p>
         <DialogFooter className="flex-row justify-between">
           <Button variant="outline" disabled={submitting} onClick={onCancel}>取消</Button>
           <Button disabled={!count || submitting} onClick={() => void onRetry(selected)}>
-            {submitting && <LoaderCircle className="animate-spin" />}确认重试 {count} 张
+            {submitting && <LoaderCircle className="animate-spin" />}
+            {scope === "failed" ? `确认重试 ${count} 张` : `确认生成 ${count} 张`}
           </Button>
         </DialogFooter>
       </div>

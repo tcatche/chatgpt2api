@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import mimetypes
 import os
@@ -81,6 +82,229 @@ CODEX_RESPONSES_MODEL = "gpt-5.5"
 TEXT_STREAM_TIMEOUT_SECS = 300.0
 IMAGE_FILE_THROTTLE_RETRIES = 3
 IMAGE_FILE_THROTTLE_BACKOFF_SECS = (1.0, 2.0, 4.0)
+DEFAULT_UPLOAD_LIMIT_COOLDOWN_SECS = 6 * 3600
+MIN_UPLOAD_LIMIT_COOLDOWN_SECS = 60
+MAX_UPLOAD_LIMIT_COOLDOWN_SECS = 24 * 3600
+IMAGE_UPLOAD_CACHE_TTL_SECS = 6 * 3600
+IMAGE_UPLOAD_CACHE_MAX_SIZE = 1000
+
+_IMAGE_UPLOAD_CACHE_LOCK = threading.Lock()
+_IMAGE_UPLOAD_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+
+
+def _http_error_body_text(error: UpstreamHTTPError) -> str:
+    body = error.body
+    try:
+        return json.dumps(body, ensure_ascii=False) if isinstance(body, (dict, list)) else str(body)
+    except (TypeError, ValueError):
+        return repr(body)
+
+
+def is_image_upload_limit_error(error: BaseException) -> bool:
+    """判断是否为上游账号级文件上传配额上限（非瞬时并发限流）。
+
+    优先级：
+    1. 明确错误码 upload_protection_limit_exceeded -> 上传上限
+    2. 明确并发限流错误码/文案 -> 瞬时并发限流（返回 False）
+    3. 中英文上传配额上限文案兜底
+    """
+    if not isinstance(error, UpstreamHTTPError) or error.status_code != 429:
+        return False
+    text = _http_error_body_text(error).lower()
+    if "upload_protection_limit_exceeded" in text:
+        return True
+    if "concurrency_limit" in text or "too many concurrent" in text or "concurrent file upload" in text:
+        return False
+    return "文件上传上限" in text or "file upload limit" in text
+
+
+def is_invalid_cached_file_error(error: BaseException) -> bool:
+    """仅当 400/403/404 明确指向文件引用失效时才允许清缓存回退重传。"""
+    if not isinstance(error, UpstreamHTTPError) or error.status_code not in {400, 403, 404}:
+        return False
+    text = _http_error_body_text(error).lower()
+    if any(
+        marker in text
+        for marker in (
+            "content_policy",
+            "moderation",
+            "safety system",
+            "model_not_found",
+            "unsupported_model",
+            "invalid_model",
+            "insufficient_quota",
+            "billing",
+            "invalid_file_type",
+            "invalid_file_size",
+            "unsupported_file",
+            "file_too_large",
+            "file too large",
+            "unsupported media",
+            "unsupported format",
+        )
+    ):
+        return False
+    if any(
+        code in text
+        for code in (
+            "file_not_found",
+            "invalid_file",
+            "invalid_asset",
+            "attachment_not_found",
+            "invalid_image_asset",
+        )
+    ):
+        return True
+    has_file_ref = any(
+        token in text
+        for token in ("file-service", "file_id", "file_", "file", "asset", "attachment", "pointer", "文件", "附件")
+    )
+    has_invalid_reason = any(
+        token in text
+        for token in (
+            "not found",
+            "does not exist",
+            "expired",
+            "invalid",
+            "inaccessible",
+            "deleted",
+            "missing",
+            "permission",
+            "forbidden",
+            "denied",
+            "不存在",
+            "失效",
+            "过期",
+            "无权",
+            "找不到",
+        )
+    )
+    return has_file_ref and has_invalid_reason
+
+
+def parse_upload_limit_cooldown_secs(
+    error: BaseException,
+    default_secs: float = DEFAULT_UPLOAD_LIMIT_COOLDOWN_SECS,
+) -> float:
+    """解析上传上限冷却秒数，优先 Retry-After，其次解析重试等待子句中的小时/分钟。"""
+    if isinstance(error, UpstreamHTTPError):
+        if error.retry_after is not None and error.retry_after > 0:
+            return float(min(MAX_UPLOAD_LIMIT_COOLDOWN_SECS, max(MIN_UPLOAD_LIMIT_COOLDOWN_SECS, error.retry_after)))
+        text = _http_error_body_text(error)
+        clause_match = re.search(
+            r"(?:请|try again in|retry\s+(?:in|after)|wait(?:\s+for)?)\s*((?:(?!\.(?:\s|$)|[。\n\"'}]).)+)",
+            text,
+            re.IGNORECASE,
+        )
+        target = clause_match.group(1) if clause_match else text
+        total_secs = 0.0
+        hour_match = re.search(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:小时|hours?|hrs?)", target, re.IGNORECASE)
+        if hour_match:
+            total_secs += float(hour_match.group(1)) * 3600.0
+        min_match = re.search(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:分钟|minutes?|mins?)", target, re.IGNORECASE)
+        if min_match:
+            total_secs += float(min_match.group(1)) * 60.0
+        if total_secs > 0:
+            return float(min(MAX_UPLOAD_LIMIT_COOLDOWN_SECS, max(MIN_UPLOAD_LIMIT_COOLDOWN_SECS, round(total_secs))))
+    return float(default_secs)
+
+
+def image_cache_hash(image: str) -> str:
+    raw = str(image or "").strip()
+    if raw and len(raw) < 512 and not raw.startswith("data:") and "\n" not in raw and "\r" not in raw:
+        candidate_path = Path(os.path.expanduser(raw))
+        try:
+            if candidate_path.exists() and candidate_path.is_file():
+                stat = candidate_path.stat()
+                sig = f"path:{candidate_path.resolve()}:{stat.st_mtime_ns}:{stat.st_size}"
+                return hashlib.sha256(sig.encode("utf-8")).hexdigest()
+        except OSError:
+            pass
+    if raw.startswith("data:") and ";base64," in raw:
+        raw = raw.split(";base64,", 1)[1].strip()
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def account_upload_cache_key(account: dict | None, access_token: str = "") -> str:
+    if isinstance(account, dict):
+        user_id = str(account.get("user_id") or "").strip()
+        if user_id:
+            return f"uid:{user_id}"
+        email = str(account.get("email") or "").strip().lower()
+        if email:
+            return f"email:{email}"
+    token = str(access_token or "").strip()
+    return f"token:{token}" if token else ""
+
+
+def _get_cached_image_upload(account_key: str, img_hash: str) -> dict[str, Any] | None:
+    if not account_key or not img_hash:
+        return None
+    now = time.monotonic()
+    with _IMAGE_UPLOAD_CACHE_LOCK:
+        entry = _IMAGE_UPLOAD_CACHE.get((account_key, img_hash))
+        if not entry:
+            return None
+        expires_at, meta = entry
+        if expires_at <= now:
+            _IMAGE_UPLOAD_CACHE.pop((account_key, img_hash), None)
+            return None
+        return dict(meta)
+
+
+def _set_cached_image_upload(account_key: str, img_hash: str, meta: dict[str, Any]) -> None:
+    if not account_key or not img_hash or not meta.get("file_id"):
+        return
+    now = time.monotonic()
+    key = (account_key, img_hash)
+    with _IMAGE_UPLOAD_CACHE_LOCK:
+        if key in _IMAGE_UPLOAD_CACHE:
+            _IMAGE_UPLOAD_CACHE.pop(key, None)
+        elif len(_IMAGE_UPLOAD_CACHE) >= IMAGE_UPLOAD_CACHE_MAX_SIZE:
+            expired = [k for k, (exp, _) in _IMAGE_UPLOAD_CACHE.items() if exp <= now]
+            for k in expired:
+                _IMAGE_UPLOAD_CACHE.pop(k, None)
+            while len(_IMAGE_UPLOAD_CACHE) >= IMAGE_UPLOAD_CACHE_MAX_SIZE:
+                _IMAGE_UPLOAD_CACHE.pop(next(iter(_IMAGE_UPLOAD_CACHE)))
+        _IMAGE_UPLOAD_CACHE[key] = (now + IMAGE_UPLOAD_CACHE_TTL_SECS, dict(meta))
+
+
+def _invalidate_cached_image_uploads(account_key: str, entries: list[tuple[str, str]]) -> None:
+    """仅当缓存中仍是失败的那次 file_id 时才删除，防止误删并发请求刚写入的新引用。"""
+    if not account_key or not entries:
+        return
+    with _IMAGE_UPLOAD_CACHE_LOCK:
+        for img_hash, failed_file_id in entries:
+            key = (account_key, img_hash)
+            cached = _IMAGE_UPLOAD_CACHE.get(key)
+            if cached and (not failed_file_id or cached[1].get("file_id") == failed_file_id):
+                _IMAGE_UPLOAD_CACHE.pop(key, None)
+
+
+def cached_account_keys_for_images(images: list[str]) -> set[str]:
+    """返回已缓存全部参考图的账号缓存键集合。"""
+    if not images:
+        return set()
+    hashes = list(dict.fromkeys(image_cache_hash(img) for img in images if str(img or "").strip()))
+    if not hashes:
+        return set()
+    now = time.monotonic()
+    counts: dict[str, int] = {}
+    target = set(hashes)
+    with _IMAGE_UPLOAD_CACHE_LOCK:
+        expired = [k for k, (exp, _) in _IMAGE_UPLOAD_CACHE.items() if exp <= now]
+        for k in expired:
+            _IMAGE_UPLOAD_CACHE.pop(k, None)
+        for account_key, img_hash in _IMAGE_UPLOAD_CACHE:
+            if img_hash in target:
+                counts[account_key] = counts.get(account_key, 0) + 1
+    needed = len(target)
+    return {account_key for account_key, hit_count in counts.items() if hit_count >= needed}
+
+
+def clear_image_upload_cache() -> None:
+    with _IMAGE_UPLOAD_CACHE_LOCK:
+        _IMAGE_UPLOAD_CACHE.clear()
 SEARCH_MODEL = "gpt-5-5"
 SEARCH_TIMEOUT_SECS = 300.0
 SEARCH_POLL_INTERVAL_SECS = 3.0
@@ -286,15 +510,17 @@ class OpenAIBackendAPI:
     @staticmethod
     def _is_image_file_concurrency_error(error: UpstreamHTTPError) -> bool:
         """判断文件服务是否因账号并发限制暂时拒绝请求。"""
+        if is_image_upload_limit_error(error):
+            return False
         if error.status_code not in {429, 503}:
             return False
-        body = error.body
-        try:
-            body_text = json.dumps(body, ensure_ascii=False) if isinstance(body, (dict, list)) else str(body)
-        except (TypeError, ValueError):
-            body_text = repr(body)
-        text = body_text.lower()
-        return "concurrency_limit" in text or "too many concurrent" in text or "throttled" in text
+        text = _http_error_body_text(error).lower()
+        return (
+            "concurrency_limit" in text
+            or "too many concurrent" in text
+            or "concurrent file upload" in text
+            or "throttled" in text
+        )
 
     def _post_image_file_request(self, path: str, **kwargs: Any) -> requests.Response:
         """请求图片文件服务，并在账号并发限流时做有界退避。"""
@@ -1072,8 +1298,17 @@ class OpenAIBackendAPI:
             extension = mimetypes.guess_extension(mime_type) or ".png"
             return image_data, mime_type, width, height, extension
 
-    def _upload_image(self, image: str, file_name: str = "image.png") -> Dict[str, Any]:
-        """上传一张 base64 图片，返回底层文件元数据。"""
+    def _upload_cache_key(self) -> str:
+        return account_upload_cache_key(self.account, self.access_token)
+
+    def _upload_image(self, image: str, file_name: str = "image.png", *, use_cache: bool = False) -> Dict[str, Any]:
+        """上传一张 base64 图片，返回底层文件元数据；带回退兜底的链路可显式开启缓存复用。"""
+        account_key = self._upload_cache_key()
+        img_hash = image_cache_hash(image) if account_key else ""
+        if use_cache and account_key:
+            cached = _get_cached_image_upload(account_key, img_hash)
+            if cached is not None:
+                return cached
         data = self._decode_image_base64(image)
         if (
                 image
@@ -1121,7 +1356,7 @@ class OpenAIBackendAPI:
             timeout=self._deadline_timeout_secs(60),
         )
         ensure_ok(response, path)
-        return {
+        meta = {
             "file_id": upload_meta["file_id"],
             "file_name": file_name,
             "file_size": len(data),
@@ -1129,6 +1364,33 @@ class OpenAIBackendAPI:
             "width": width,
             "height": height,
         }
+        if account_key:
+            _set_cached_image_upload(account_key, img_hash, meta)
+        return meta
+
+    def _resolve_image_references(self, images: list[str], *, use_cache: bool = True) -> tuple[list[Dict[str, Any]], bool]:
+        account_key = self._upload_cache_key()
+        references: list[Dict[str, Any]] = []
+        used_cache = False
+        for idx, image in enumerate(images, start=1):
+            if use_cache and account_key:
+                cached = _get_cached_image_upload(account_key, image_cache_hash(image))
+                if cached is not None:
+                    references.append(cached)
+                    used_cache = True
+                    continue
+            references.append(self._upload_image(image, f"image_{idx}.png", use_cache=False))
+        return references, used_cache
+
+    def _invalidate_cached_images(self, images: list[str], references: list[Dict[str, Any]]) -> None:
+        account_key = self._upload_cache_key()
+        if not account_key or not images:
+            return
+        entries = [
+            (image_cache_hash(img), str(ref.get("file_id") or ""))
+            for img, ref in zip(images, references)
+        ]
+        _invalidate_cached_image_uploads(account_key, entries)
 
     def _start_image_generation(self, prompt: str, requirements: ChatRequirements, conduit_token: str, model: str,
                                 references: Optional[list[Dict[str, Any]]] = None) -> requests.Response:
@@ -2795,7 +3057,9 @@ class OpenAIBackendAPI:
         if not self.access_token:
             raise RuntimeError("access_token is required for image endpoints")
         self._report_progress("uploading")
-        references = [self._upload_image(image, f"image_{idx}.png") for idx, image in enumerate(images, start=1)]
+        references, used_cache = self._resolve_image_references(images, use_cache=True)
+        if used_cache:
+            logger.info({"event": "image_file_cache_hit", "count": len(references)})
         self._report_progress("bootstrapping")
         self._bootstrap()
         self._report_progress("getting_token")
@@ -2803,7 +3067,26 @@ class OpenAIBackendAPI:
         self._report_progress("preparing_conversation")
         conduit_token = self._prepare_image_conversation(prompt, requirements, model)
         self._report_progress("starting_generation")
-        response = self._start_image_generation(prompt, requirements, conduit_token, model, references)
+        try:
+            response = self._start_image_generation(prompt, requirements, conduit_token, model, references)
+        except UpstreamHTTPError as exc:
+            if not used_cache or not is_invalid_cached_file_error(exc):
+                raise
+            logger.warning({
+                "event": "image_file_cache_fallback",
+                "status_code": exc.status_code,
+                "count": len(images),
+            })
+            # 按失败的 file_id 条件清理后，用 use_cache=True 重新解析：已被并发更新的新引用可直接复用
+            self._invalidate_cached_images(images, references)
+            self._report_progress("uploading")
+            references, _ = self._resolve_image_references(images, use_cache=True)
+            self._report_progress("getting_token")
+            requirements = self._get_chat_requirements()
+            self._report_progress("preparing_conversation")
+            conduit_token = self._prepare_image_conversation(prompt, requirements, model)
+            self._report_progress("starting_generation")
+            response = self._start_image_generation(prompt, requirements, conduit_token, model, references)
         self._report_progress("generating")
         yield from self._iter_sse_payloads_capped(response, self._image_stream_hard_cap_secs())
 

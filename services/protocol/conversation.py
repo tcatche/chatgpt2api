@@ -11,7 +11,7 @@ from typing import Any, Iterable, Iterator
 
 import tiktoken
 
-from services.account_service import account_service
+from services.account_service import ImageUploadLimitError, account_service
 from services.config import config
 from services.image_errors import image_error_code
 from services.image_storage_service import image_storage_service
@@ -22,6 +22,9 @@ from services.openai_backend_api import (
     ImageTaskError,
     OpenAIBackendAPI,
     TEXT_STREAM_TIMEOUT_SECS,
+    cached_account_keys_for_images,
+    is_image_upload_limit_error,
+    parse_upload_limit_cooldown_secs,
 )
 from utils.helper import (
     extract_image_from_message_content,
@@ -135,6 +138,8 @@ def is_prepare_rejected_error(error: BaseException) -> bool:
 
 def is_image_concurrency_error(error: BaseException) -> bool:
     """识别文件服务返回的账号级并发限流错误。"""
+    if is_image_upload_limit_error(error):
+        return False
     if not isinstance(error, UpstreamHTTPError) or error.status_code not in {429, 503}:
         return False
     body = error.body
@@ -143,7 +148,12 @@ def is_image_concurrency_error(error: BaseException) -> bool:
     except (TypeError, ValueError):
         body_text = repr(body)
     text = body_text.lower()
-    return "concurrency_limit" in text or "too many concurrent" in text or "throttled" in text
+    return (
+        "concurrency_limit" in text
+        or "too many concurrent" in text
+        or "concurrent file upload" in text
+        or "throttled" in text
+    )
 
 
 def _image_remaining_timeout_secs(backend: object) -> float:
@@ -1371,11 +1381,14 @@ def _generate_single_image(
     MAX_CONN_TIMEOUT_RETRIES = 3
     # 文件服务并发限流最大重试次数（换账号重试）
     MAX_CONCURRENCY_RETRIES = 3
+    # 文件上传上限触发后换号最大重试次数（零等待秒切）
+    MAX_UPLOAD_LIMIT_RETRIES = 10
 
     text_reply_retry_count = 0
     tls_retry_count = 0
     conn_timeout_retry_count = 0
     concurrency_retry_count = 0
+    upload_limit_retry_count = 0
     account_email = ""
     # 拿到账号槽位后才起表，排队等待时间不计入轮询超时
     request_deadline: float | None = None
@@ -1394,11 +1407,31 @@ def _generate_single_image(
                 request.progress_callback("getting_account")
             plan_type, _ = split_image_model(request.model)
             codex_model = is_codex_image_model(request.model)
+            has_images = bool(request.images)
+            preferred_account_keys = cached_account_keys_for_images(request.images) if has_images else None
             token = account_service.get_available_access_token(
                 plan_type=plan_type,
                 source_type="codex" if codex_model else None,
                 plan_types=("plus", "team", "pro") if codex_model and not plan_type else None,
+                require_file_upload=has_images,
+                preferred_account_keys=preferred_account_keys,
+                deadline=request_deadline,
             )
+        except TimeoutError as exc:
+            raise ImagePollTimeoutError(
+                f"ChatGPT 生图超时（已等待 {config.image_poll_timeout_secs} 秒）。"
+                f"当前超时阈值可在 config.json 中调大 image_poll_timeout_secs，"
+                f"也可能是账号被限流或生图队列拥堵导致。"
+            ) from exc
+        except ImageUploadLimitError as exc:
+            raise ImageGenerationError(
+                str(exc) or "暂无可用账号（当前号池账号均已达到文件上传上限）",
+                status_code=429,
+                error_type="rate_limit_error",
+                code="rate_limit_exceeded",
+                account_email=account_email,
+                conversation_id="",
+            ) from exc
         except RuntimeError as exc:
             raise ImageGenerationError(str(exc) or "image generation failed", account_email=account_email) from exc
 
@@ -1550,6 +1583,29 @@ def _generate_single_image(
             })
             raise
         except Exception as exc:
+            if is_image_upload_limit_error(exc):
+                upload_cooldown = parse_upload_limit_cooldown_secs(exc)
+                account_service.mark_image_result(token, False, upload_cooldown_secs=upload_cooldown)
+                upload_limit_retry_count += 1
+                logger.warning({
+                    "event": "image_stream_upload_limit_switch",
+                    "request_token": token,
+                    "account_email": account_email,
+                    "cooldown_secs": upload_cooldown,
+                    "retry_count": upload_limit_retry_count,
+                    "index": index,
+                    "error": str(exc)[:300],
+                })
+                if not emitted_for_token and upload_limit_retry_count <= MAX_UPLOAD_LIMIT_RETRIES and request_deadline > time.monotonic():
+                    continue
+                raise ImageGenerationError(
+                    "账号文件上传已达上限，请稍后重试",
+                    status_code=429,
+                    error_type="rate_limit_error",
+                    code="rate_limit_exceeded",
+                    account_email=account_email,
+                    conversation_id="",
+                ) from exc
             cooldown_secs = float(config.image_failure_cooldown_secs) if (
                 isinstance(exc, ImageStreamHardTimeoutError) or is_image_concurrency_error(exc)
             ) else 0.0

@@ -129,6 +129,7 @@ export function ImageLightbox({
   const currentImageSrc = useCachedImageSource(current?.src || "", open && Boolean(current));
   // 切换图片或重新打开时重置加载失败标记
   const [imageBroken, setImageBroken] = useState(false);
+  const [loadedDimensions, setLoadedDimensions] = useState<{ src: string; text: string } | null>(null);
   useEffect(() => {
     setImageBroken(false);
   }, [currentImageSrc]);
@@ -414,9 +415,12 @@ export function ImageLightbox({
                 {groupLabel}
               </span>
             ) : null}
-            {current.sizeLabel || current.dimensions ? (
+            {current.sizeLabel || current.dimensions || (loadedDimensions?.src === currentImageSrc && loadedDimensions.text) ? (
               <span className="inline-flex items-center rounded-full bg-black/50 px-3 py-1.5 text-xs font-medium text-white/90">
-                {[current.sizeLabel, current.dimensions].filter(Boolean).join(" · ")}
+                {[
+                  current.sizeLabel,
+                  current.dimensions || (loadedDimensions?.src === currentImageSrc ? loadedDimensions.text : ""),
+                ].filter(Boolean).join(" · ")}
               </span>
             ) : null}
             {images.length > 1 ? (
@@ -468,6 +472,12 @@ export function ImageLightbox({
                 onDoubleClick={(e) => {
                   e.stopPropagation();
                   toggleZoom();
+                }}
+                onLoad={(e) => {
+                  const { naturalWidth, naturalHeight } = e.currentTarget;
+                  if (naturalWidth > 0 && naturalHeight > 0 && currentImageSrc) {
+                    setLoadedDimensions({ src: currentImageSrc, text: `${naturalWidth} x ${naturalHeight}` });
+                  }
                 }}
                 onError={() => setImageBroken(true)}
                 draggable={false}

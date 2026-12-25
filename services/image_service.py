@@ -3,9 +3,11 @@ from __future__ import annotations
 import io
 import math
 import mimetypes
+import os
 import shutil
 import threading
 import time
+import uuid
 import zipfile
 from contextlib import nullcontext
 from pathlib import Path
@@ -20,7 +22,7 @@ from services.image_storage_service import IMAGE_EXTENSIONS, image_storage_servi
 from services.image_tags_service import load_tags, remove_tags, remove_tags_many
 from utils.log import logger
 
-THUMBNAIL_SIZE = (480, 480)
+THUMBNAIL_SIZE = (640, 640)
 THUMBNAIL_WEBP_QUALITY = 80
 UNLINKED_CONVERSATION_ID = "__unlinked__"
 
@@ -66,6 +68,7 @@ def get_image_response(relative_path: str) -> FileResponse | Response:
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, OPTIONS",
         "Access-Control-Allow-Headers": "*",
+        "Cache-Control": "private, max-age=31536000, immutable",
     }
     if image_storage_service.has_local(relative_path):
         return FileResponse(_safe_image_path(relative_path), headers=headers)
@@ -109,6 +112,7 @@ def ensure_thumbnail(relative_path: str) -> Path:
         return target
 
     target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_target = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
     try:
         image_source = source if source is not None else io.BytesIO(image_storage_service.get_bytes(relative_path))
         with Image.open(image_source) as image:
@@ -116,11 +120,18 @@ def ensure_thumbnail(relative_path: str) -> Path:
             if image.mode not in {"RGB", "RGBA"}:
                 image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
             image.thumbnail(THUMBNAIL_SIZE, Image.Resampling.LANCZOS)
-            image.save(target, format="WEBP", quality=THUMBNAIL_WEBP_QUALITY, method=4)
+            image.save(tmp_target, format="WEBP", quality=THUMBNAIL_WEBP_QUALITY, method=4)
+        os.replace(tmp_target, target)
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=422, detail="failed to create thumbnail") from exc
+    finally:
+        if tmp_target.exists():
+            try:
+                tmp_target.unlink()
+            except OSError:
+                pass
     return target
 
 
@@ -129,6 +140,7 @@ def get_thumbnail_response(relative_path: str) -> FileResponse:
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, OPTIONS",
         "Access-Control-Allow-Headers": "*",
+        "Cache-Control": "private, max-age=604800",
     }
     return FileResponse(ensure_thumbnail(relative_path), headers=headers)
 

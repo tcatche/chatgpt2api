@@ -21,6 +21,11 @@ from services.storage.base import StorageBackend
 from utils.helper import anonymize_token
 
 
+class ImageUploadLimitError(RuntimeError):
+    """号池内所有可用生图账号均处于文件上传冷却期时抛出。"""
+    pass
+
+
 class AccountService:
     """账号池服务，使用 token -> account 的 dict 保存账号。"""
 
@@ -55,6 +60,7 @@ class AccountService:
         self._accounts = self._load_accounts()
         self._image_inflight: dict[str, int] = {}
         self._image_cooldown_until: dict[str, float] = {}
+        self._upload_cooldown_until: dict[str, float] = {}
         self._token_aliases: dict[str, str] = {}
         self._cumulative_total = self._load_cumulative_total()
 
@@ -453,6 +459,12 @@ class AccountService:
                     self._image_cooldown_until[new_token] = max(
                         old_cooldown,
                         float(self._image_cooldown_until.get(new_token, 0.0)),
+                    )
+                old_upload_cooldown = float(self._upload_cooldown_until.pop(old_token, 0.0))
+                if old_upload_cooldown:
+                    self._upload_cooldown_until[new_token] = max(
+                        old_upload_cooldown,
+                        float(self._upload_cooldown_until.get(new_token, 0.0)),
                     )
             self._accounts[new_token] = account
             self._save_accounts()
@@ -917,14 +929,28 @@ class AccountService:
         with self._lock:
             return list(self._accounts)
 
+    def _account_cache_key_locked(self, access_token: str) -> str:
+        account = self._accounts.get(access_token)
+        if isinstance(account, dict):
+            user_id = str(account.get("user_id") or "").strip()
+            if user_id:
+                return f"uid:{user_id}"
+            email = str(account.get("email") or "").strip().lower()
+            if email:
+                return f"email:{email}"
+        token = str(access_token or "").strip()
+        return f"token:{token}" if token else ""
+
     def _list_ready_candidate_tokens(
             self,
             excluded_tokens: set[str] | None = None,
             plan_type: str | None = None,
             source_type: str | None = None,
             plan_types: set[str] | tuple[str, ...] | None = None,
+            require_file_upload: bool = False,
     ) -> list[str]:
         excluded = set(excluded_tokens or set())
+        now = time.monotonic() if require_file_upload else 0.0
         return [
             token
             for item in self._accounts.values()
@@ -934,6 +960,7 @@ class AccountService:
                and self._account_matches_source_type(item, source_type)
                and (token := item.get("access_token") or "")
                and token not in excluded
+               and (not require_file_upload or float(self._upload_cooldown_until.get(token, 0.0)) <= now)
         ]
 
     def _list_available_candidate_tokens(
@@ -942,12 +969,19 @@ class AccountService:
             plan_type: str | None = None,
             source_type: str | None = None,
             plan_types: set[str] | tuple[str, ...] | None = None,
+            require_file_upload: bool = False,
     ) -> list[str]:
         max_concurrency = max(1, int(config.image_account_concurrency or 1))
         now = time.monotonic()
         return [
             token
-            for token in self._list_ready_candidate_tokens(excluded_tokens, plan_type, source_type, plan_types)
+            for token in self._list_ready_candidate_tokens(
+                excluded_tokens,
+                plan_type,
+                source_type,
+                plan_types,
+                require_file_upload=require_file_upload,
+            )
             if int(self._image_inflight.get(token, 0)) < max_concurrency
                and float(self._image_cooldown_until.get(token, 0.0)) <= now
         ]
@@ -958,32 +992,81 @@ class AccountService:
             plan_type: str | None = None,
             source_type: str | None = None,
             plan_types: set[str] | tuple[str, ...] | None = None,
+            require_file_upload: bool = False,
+            preferred_account_keys: set[str] | None = None,
+            deadline: float | None = None,
     ) -> str:
         with self._image_slot_condition:
             while True:
-                if not self._list_ready_candidate_tokens(excluded_tokens, plan_type, source_type, plan_types):
+                ready_tokens = self._list_ready_candidate_tokens(
+                    excluded_tokens,
+                    plan_type,
+                    source_type,
+                    plan_types,
+                    require_file_upload=require_file_upload,
+                )
+                if not ready_tokens:
+                    if require_file_upload and self._list_ready_candidate_tokens(
+                        excluded_tokens,
+                        plan_type,
+                        source_type,
+                        plan_types,
+                        require_file_upload=False,
+                    ):
+                        raise ImageUploadLimitError("暂无可用账号（当前号池账号均已达到文件上传上限）")
                     raise RuntimeError(
                         f"no available {plan_type or source_type or ''} image quota".replace("  ", " ").strip()
                         if plan_type or source_type else "no available image quota"
                     )
-                tokens = self._list_available_candidate_tokens(excluded_tokens, plan_type, source_type, plan_types)
+                tokens = self._list_available_candidate_tokens(
+                    excluded_tokens,
+                    plan_type,
+                    source_type,
+                    plan_types,
+                    require_file_upload=require_file_upload,
+                )
                 if tokens:
-                    access_token = tokens[self._index % len(tokens)]
+                    preferred = (
+                        [t for t in tokens if self._account_cache_key_locked(t) in preferred_account_keys]
+                        if preferred_account_keys
+                        else []
+                    )
+                    if preferred:
+                        access_token = preferred[self._index % len(preferred)]
+                    elif require_file_upload:
+                        start = self._index % len(tokens)
+                        rotated = tokens[start:] + tokens[:start]
+                        access_token = max(
+                            rotated,
+                            key=lambda t: int((self._accounts.get(t) or {}).get("quota") or 0),
+                        )
+                    else:
+                        access_token = tokens[self._index % len(tokens)]
                     self._index += 1
                     self._image_inflight[access_token] = int(self._image_inflight.get(access_token, 0)) + 1
                     return access_token
-                self._image_slot_condition.wait(timeout=1.0)
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("等待可用生图账号超时")
+                    wait_secs = min(1.0, remaining)
+                else:
+                    wait_secs = 1.0
+                self._image_slot_condition.wait(timeout=wait_secs)
+
+    def _release_image_slot_locked(self, access_token: str) -> None:
+        access_token = self._resolve_access_token_locked(access_token)
+        current_inflight = int(self._image_inflight.get(access_token, 0))
+        if current_inflight <= 1:
+            self._image_inflight.pop(access_token, None)
+        else:
+            self._image_inflight[access_token] = current_inflight - 1
 
     def release_image_slot(self, access_token: str) -> None:
         if not access_token:
             return
         with self._image_slot_condition:
-            access_token = self._resolve_access_token_locked(access_token)
-            current_inflight = int(self._image_inflight.get(access_token, 0))
-            if current_inflight <= 1:
-                self._image_inflight.pop(access_token, None)
-            else:
-                self._image_inflight[access_token] = current_inflight - 1
+            self._release_image_slot_locked(access_token)
             self._image_slot_condition.notify_all()
 
     def get_available_access_token(
@@ -991,6 +1074,9 @@ class AccountService:
             plan_type: str | None = None,
             source_type: str | None = None,
             plan_types: set[str] | tuple[str, ...] | None = None,
+            require_file_upload: bool = False,
+            preferred_account_keys: set[str] | None = None,
+            deadline: float | None = None,
     ) -> str:
         """从候选池中获取一个可用的图片生图 token。
 
@@ -1000,23 +1086,33 @@ class AccountService:
         max_attempts = 20  # 防止无限循环
         attempted_tokens: set[str] = set()
         for _attempt in range(max_attempts):
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("等待可用生图账号超时")
             access_token = self._acquire_next_candidate_token(
                 excluded_tokens=attempted_tokens,
                 plan_type=plan_type,
                 source_type=source_type,
                 plan_types=plan_types,
+                require_file_upload=require_file_upload,
+                preferred_account_keys=preferred_account_keys,
+                deadline=deadline,
             )
             attempted_tokens.add(access_token)
             try:
                 account = self.fetch_remote_info(access_token, "get_available_access_token")
             except Exception:
                 self.release_image_slot(access_token)
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise TimeoutError("等待可用生图账号超时")
                 continue
             # fetch_remote_info 内部可能因 token rotation 导致 access_token 变化，
             # 把新 token 也加入排除列表，防止重复尝试
             resolved = str((account or {}).get("access_token") or "")
             if resolved and resolved != access_token:
                 attempted_tokens.add(resolved)
+            if deadline is not None and time.monotonic() >= deadline:
+                self.release_image_slot(resolved or access_token)
+                raise TimeoutError("等待可用生图账号超时")
             if (
                     self._is_image_account_available(account or {})
                     and self._account_matches_plan_type(account or {}, plan_type)
@@ -1024,7 +1120,7 @@ class AccountService:
                     and self._account_matches_source_type(account or {}, source_type)
             ):
                 return str((account or {}).get("access_token") or access_token)
-            self.release_image_slot(access_token)
+            self.release_image_slot(resolved or access_token)
         raise RuntimeError(
             f"no available {plan_type or source_type or ''} image quota (tried {len(attempted_tokens)} tokens)".replace("  ", " ").strip()
             if plan_type or source_type else f"no available image quota (tried {len(attempted_tokens)} tokens)"
@@ -1240,10 +1336,17 @@ class AccountService:
                                 merged_base[key] = val
                         merged_base["abnormal_count"] = total_abnormal_count
                         current = merged_base
+                        migrated_upload_cooldown = float(self._upload_cooldown_until.get(access_token, 0.0))
                         for old_token in matched_tokens:
                             self._token_aliases[old_token] = access_token
                             self._image_inflight.pop(old_token, None)
                             self._image_cooldown_until.pop(old_token, None)
+                            migrated_upload_cooldown = max(
+                                migrated_upload_cooldown,
+                                float(self._upload_cooldown_until.pop(old_token, 0.0)),
+                            )
+                        if migrated_upload_cooldown > 0:
+                            self._upload_cooldown_until[access_token] = migrated_upload_cooldown
 
                 if current is None:
                     added += 1
@@ -1293,6 +1396,7 @@ class AccountService:
             for token in target_set:
                 self._image_inflight.pop(token, None)
                 self._image_cooldown_until.pop(token, None)
+                self._upload_cooldown_until.pop(token, None)
             self._token_aliases = {
                 old: new
                 for old, new in self._token_aliases.items()
@@ -1401,18 +1505,27 @@ class AccountService:
         access_token: str,
         success: bool,
         cooldown_secs: float = 0.0,
+        upload_cooldown_secs: float = 0.0,
     ) -> dict | None:
         if not access_token:
             return None
-        self.release_image_slot(access_token)
-        if cooldown_secs > 0:
-            with self._image_slot_condition:
-                access_token = self._resolve_access_token_locked(access_token)
-                self._image_cooldown_until[access_token] = max(
-                    float(self._image_cooldown_until.get(access_token, 0.0)),
-                    time.monotonic() + float(cooldown_secs),
-                )
-                self._image_slot_condition.notify_all()
+        # 在同一把锁内先写冷却再释放槽位，避免等待线程在冷却生效前抢回该账号
+        with self._image_slot_condition:
+            access_token = self._resolve_access_token_locked(access_token)
+            if cooldown_secs > 0 or upload_cooldown_secs > 0:
+                now = time.monotonic()
+                if cooldown_secs > 0:
+                    self._image_cooldown_until[access_token] = max(
+                        float(self._image_cooldown_until.get(access_token, 0.0)),
+                        now + float(cooldown_secs),
+                    )
+                if upload_cooldown_secs > 0:
+                    self._upload_cooldown_until[access_token] = max(
+                        float(self._upload_cooldown_until.get(access_token, 0.0)),
+                        now + float(upload_cooldown_secs),
+                    )
+            self._release_image_slot_locked(access_token)
+            self._image_slot_condition.notify_all()
         with self._lock:
             access_token = self._resolve_access_token_locked(access_token)
             current = self._accounts.get(access_token)
@@ -1815,6 +1928,15 @@ class AccountService:
             "total_success": total_success,
             "total_fail": total_fail,
             "by_type": by_type,
+        }
+
+    def get_available_quota_summary(self) -> dict:
+        with self._lock:
+            items = list(self._accounts.values())
+        return {
+            "available_quota": sum(max(0, int(a.get("quota") or 0)) for a in items if a.get("status") != "禁用"),
+            "active": sum(1 for a in items if a.get("status") == "正常"),
+            "total": len(items),
         }
 
     def account_health(self) -> dict:

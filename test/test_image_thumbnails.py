@@ -44,7 +44,18 @@ class ThumbnailTests(unittest.TestCase):
             self.assertEqual(target.parent, thumbs / "2026" / "10" / "30")
             with Image.open(target) as image:
                 self.assertEqual(image.format, "WEBP")
-                self.assertLessEqual(max(image.size), 480)
+                self.assertEqual(max(image.size), 640)
+
+    def test_image_and_thumbnail_responses_set_immutable_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            images, thumbs = self.make_workspace(Path(tmp))
+            self.patch_config(images, thumbs)
+
+            thumb_resp = image_service.get_thumbnail_response("2026/10/30/sample.webp")
+            img_resp = image_service.get_image_response("2026/10/30/sample.webp")
+
+            self.assertEqual(thumb_resp.headers.get("cache-control"), "private, max-age=604800")
+            self.assertEqual(img_resp.headers.get("cache-control"), "private, max-age=31536000, immutable")
 
     def test_cleanup_drops_legacy_png_thumbnails(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -236,6 +236,11 @@ def create_router() -> APIRouter:
         require_admin(authorization)
         return {"items": account_service.list_accounts()}
 
+    @router.get("/api/accounts/summary")
+    def get_accounts_summary(authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        return account_service.get_available_quota_summary()
+
     @router.post("/api/accounts")
     async def create_accounts(body: AccountCreateRequest, authorization: str | None = Header(default=None)):
         require_admin(authorization)

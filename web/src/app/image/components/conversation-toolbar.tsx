@@ -11,7 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { cn } from "@/lib/utils";
 import type { ImageConversation, ImageTurn } from "@/store/image-conversations";
 
-import { RetryPromptEditor, type EditedRetry, type RetrySource } from "./retry-prompt-editor";
+import { RetryPromptEditor, type EditedRetry, type ReplaceSourcesByScope } from "./retry-prompt-editor";
 import { ERROR_LABELS, loadingState, retryReason, type ErrorReason } from "../image-activity";
 
 const defaultReasons: ErrorReason[] = ["quota_exhausted", "no_available_account", "network_error"];
@@ -207,7 +207,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
 }: ConversationToolbarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [retryOpen, setRetryOpen] = useState(false);
-  const [replaceSources, setReplaceSources] = useState<RetrySource[] | null>(null);
+  const [replaceSources, setReplaceSources] = useState<ReplaceSourcesByScope | null>(null);
   const [reasons, setReasons] = useState<ErrorReason[]>(defaultReasons);
   const [showDetails, setShowDetails] = useState(false);
   const [selectedDetails, setSelectedDetails] = useState<Set<string>>(new Set());
@@ -361,23 +361,62 @@ export const ConversationToolbar = memo(function ConversationToolbar({
   };
 
   const openPromptEditor = () => {
-    // 固定本次预览范围，后续才失败的图片不自动加入。
-    const sources: RetrySource[] = [];
+    // 固定本次预览范围，后续状态变化的图片不自动加入。
+    const byScope: ReplaceSourcesByScope = { failed: [], success: [], favorite: [], all: [] };
     conversation.turns.forEach((turn, index) => {
-      if (turn.promptDeleted) return;
+      if (turn.promptDeleted || !turn.prompt.trim()) return;
+      const turnCount = Math.max(1, turn.count || turn.images.length || 1);
       const failed = turn.images.filter((image) => retryReason(turn, image));
-      if (!failed.length) return;
-      sources.push({
-        turnId: turn.id,
-        turnNumber: index + 1,
-        original: turn.prompt,
-        imageIds: failed.map((image) => image.id),
-        canOverwrite: failed.length === turn.images.length,
-        hasTimeout: failed.some((image) => retryReason(turn, image) === "timeout"),
-      });
+      const success = turn.resultsDeleted ? [] : turn.images.filter((image) => image.status === "success" && !image.removed);
+      const favorites = success.filter((image) => Boolean(favoriteUrls[image.url ?? ""]));
+      const hasTimeout = failed.some((image) => retryReason(turn, image) === "timeout");
+      if (failed.length) {
+        byScope.failed.push({
+          turnId: turn.id,
+          turnNumber: index + 1,
+          original: turn.prompt,
+          count: failed.length,
+          imageIds: failed.map((image) => image.id),
+          canOverwrite: failed.length === turn.images.length,
+          hasTimeout,
+        });
+      }
+      if (success.length) {
+        byScope.success.push({
+          turnId: turn.id,
+          turnNumber: index + 1,
+          original: turn.prompt,
+          count: turnCount,
+          imageIds: [],
+          canOverwrite: false,
+          hasTimeout: false,
+        });
+      }
+      if (favorites.length) {
+        byScope.favorite.push({
+          turnId: turn.id,
+          turnNumber: index + 1,
+          original: turn.prompt,
+          count: turnCount,
+          imageIds: [],
+          canOverwrite: false,
+          hasTimeout: false,
+        });
+      }
+      if (!turn.resultsDeleted && (failed.length || success.length)) {
+        byScope.all.push({
+          turnId: turn.id,
+          turnNumber: index + 1,
+          original: turn.prompt,
+          count: turnCount,
+          imageIds: [],
+          canOverwrite: false,
+          hasTimeout,
+        });
+      }
     });
     setMenuOpen(false);
-    if (sources.length) setReplaceSources(sources);
+    setReplaceSources(byScope);
   };
 
   const handleRetryEdited = async (items: EditedRetry[]) => {
@@ -519,14 +558,14 @@ export const ConversationToolbar = memo(function ConversationToolbar({
           </button>
           <button
             type="button"
-            disabled={errorImageCount === 0 || batchSubmitting}
+            disabled={batchSubmitting}
             onClick={openPromptEditor}
             className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-stone-100 disabled:opacity-45 disabled:hover:bg-transparent"
           >
             <Replace className="mt-0.5 size-3.5 text-sky-600" />
             <span>
               <span className="block text-xs font-medium">批量替换提示词…</span>
-              <span className="mt-0.5 block text-[11px] text-stone-400">预览改动，按轮次重试失败图片</span>
+              <span className="mt-0.5 block text-[11px] text-stone-400">按范围预览改动，替换后重新生成</span>
             </span>
           </button>
           <button
@@ -607,7 +646,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
         <DialogContent showCloseButton={!batchSubmitting} className="flex max-h-[90dvh] w-[min(94vw,640px)] flex-col overflow-hidden rounded-2xl p-4 sm:p-6">
           {replaceSources && (
             <RetryPromptEditor
-              sources={replaceSources}
+              sourcesByScope={replaceSources}
               submitting={batchSubmitting}
               onCancel={() => setReplaceSources(null)}
               onRetry={handleRetryEdited}

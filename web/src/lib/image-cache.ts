@@ -20,6 +20,7 @@ const imageCacheStorage = localforage.createInstance({
   name: "chatgpt2api",
   storeName: "image_cache",
 });
+const MAX_MEMORY_CACHE_ENTRIES = 60;
 const memoryCache = new Map<string, { src: string; blob: Blob }>();
 const pendingLoads = new Map<string, Promise<ResolvedCachedImage>>();
 
@@ -61,7 +62,18 @@ function isCachedImageRecord(value: unknown, source: string): value is CachedIma
 
 function rememberBlob(source: string, blob: Blob) {
   const existing = memoryCache.get(source);
-  if (existing) return existing.src;
+  if (existing) {
+    memoryCache.delete(source);
+    memoryCache.set(source, existing);
+    return existing.src;
+  }
+  while (memoryCache.size >= MAX_MEMORY_CACHE_ENTRIES) {
+    const oldestKey = memoryCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = memoryCache.get(oldestKey);
+    if (oldest) URL.revokeObjectURL(oldest.src);
+    memoryCache.delete(oldestKey);
+  }
   const src = URL.createObjectURL(blob);
   memoryCache.set(source, { src, blob });
   return src;
@@ -71,7 +83,11 @@ export function getImmediateCachedImageSource(source: string): string | null {
   const normalized = normalizeSource(source);
   if (!normalized) return null;
   if (isInlineSource(normalized)) return normalized;
-  return memoryCache.get(normalized)?.src || null;
+  const cached = memoryCache.get(normalized);
+  if (!cached) return null;
+  memoryCache.delete(normalized);
+  memoryCache.set(normalized, cached);
+  return cached.src;
 }
 
 export async function resolveCachedImage(source: string): Promise<ResolvedCachedImage> {
@@ -85,6 +101,8 @@ export async function resolveCachedImage(source: string): Promise<ResolvedCached
 
   const memory = memoryCache.get(normalized);
   if (memory) {
+    memoryCache.delete(normalized);
+    memoryCache.set(normalized, memory);
     return { source: normalized, src: memory.src, blob: memory.blob, fromCache: true };
   }
   const pending = pendingLoads.get(normalized);

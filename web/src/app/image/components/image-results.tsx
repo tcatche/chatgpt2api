@@ -3,9 +3,9 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Brush, Clock3, Download, Ellipsis, EyeOff, ImageIcon, ImageOff, LoaderCircle, RotateCcw, Sparkles, Star, Trash2 } from "lucide-react";
 
+import { getImageThumbnailUrl } from "@/components/image-thumbnail";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { useCachedImageSource } from "@/hooks/use-cached-image-source";
 import { getImmediateCachedImageSource, resolveCachedImage } from "@/lib/image-cache";
 import { cn } from "@/lib/utils";
 import type { CardChanges, ImageConversation, ImageTurn, ImageTurnStatus, StoredImage, StoredReferenceImage } from "@/store/image-conversations";
@@ -299,12 +299,9 @@ const ImageTurnCard = memo(function ImageTurnCard({
                           className="group relative h-24 w-24 overflow-hidden rounded-xl bg-stone-100/60 text-left ring-1 ring-stone-200/70 transition hover:ring-stone-300"
                           aria-label={`预览参考图 ${image.name || index + 1}`}
                         >
-                          <img
+                          <ReferenceThumb
                             src={image.url || image.dataUrl || ""}
                             alt={image.name || `参考图 ${index + 1}`}
-                            loading="lazy"
-                            decoding="async"
-                            className="absolute inset-0 h-full w-full object-cover transition duration-200 group-hover:scale-[1.02]"
                           />
                         </button>
                         <CoverMenu conversationId={conversationId} imageKey={`reference:${index}:${turn.id}`}
@@ -770,6 +767,28 @@ function formatImageDimensions(width: number, height: number) {
   return `${width} x ${height}`;
 }
 
+const ReferenceThumb = memo(function ReferenceThumb({ src, alt }: { src: string; alt: string }) {
+  const thumbSrc = useMemo(() => getImageThumbnailUrl(src), [src]);
+  const [displaySrc, setDisplaySrc] = useState(thumbSrc);
+
+  useEffect(() => {
+    setDisplaySrc(thumbSrc);
+  }, [thumbSrc]);
+
+  return (
+    <img
+      src={displaySrc}
+      alt={alt}
+      loading="lazy"
+      decoding="async"
+      className="absolute inset-0 h-full w-full object-cover transition duration-200 group-hover:scale-[1.02]"
+      onError={() => {
+        if (displaySrc !== src) setDisplaySrc(src);
+      }}
+    />
+  );
+});
+
 const LazyImage = memo(function LazyImage({ src, alt, aspectRatio, className, onLoad, onOpen }: {
   src: string;
   alt: string;
@@ -778,16 +797,18 @@ const LazyImage = memo(function LazyImage({ src, alt, aspectRatio, className, on
   onLoad?: (event: React.SyntheticEvent<HTMLImageElement>) => void;
   onOpen?: () => void;
 }) {
+  const thumbSrc = useMemo(() => getImageThumbnailUrl(src), [src]);
+  const [displaySrc, setDisplaySrc] = useState(thumbSrc);
   const [isVisible, setIsVisible] = useState(false);
   const [isLoaded, setIsLoaded] = useState(false);
   const [isBroken, setIsBroken] = useState(false);
   const imgRef = useRef<HTMLDivElement>(null);
-  const cachedSrc = useCachedImageSource(src, isVisible);
 
   useEffect(() => {
+    setDisplaySrc(thumbSrc);
     setIsLoaded(false);
     setIsBroken(false);
-  }, [src]);
+  }, [thumbSrc]);
 
   useEffect(() => {
     const element = imgRef.current;
@@ -823,14 +844,14 @@ const LazyImage = memo(function LazyImage({ src, alt, aspectRatio, className, on
       {!isLoaded ? (
         <div className="pointer-events-none absolute inset-0 animate-pulse bg-stone-100" />
       ) : null}
-      {isVisible && cachedSrc ? (
+      {isVisible && displaySrc ? (
         <button
           type="button"
           onClick={onOpen}
           className={cn(className, !isLoaded && "h-full")}
         >
           <img
-            src={cachedSrc}
+            src={displaySrc}
             alt={alt}
             loading="lazy"
             decoding="async"
@@ -840,10 +861,16 @@ const LazyImage = memo(function LazyImage({ src, alt, aspectRatio, className, on
             )}
             onLoad={(event) => {
               setIsLoaded(true);
-              onLoad?.(event);
+              if (displaySrc === src) {
+                onLoad?.(event);
+              }
             }}
             onError={() => {
-              setIsBroken(true);
+              if (displaySrc !== src) {
+                setDisplaySrc(src);
+              } else {
+                setIsBroken(true);
+              }
             }}
           />
         </button>

@@ -379,6 +379,43 @@ class ImageSQLiteStore:
             row = conn.execute("SELECT value FROM image_store_meta WHERE key = ?", (key,)).fetchone()
             return str(row["value"]) if row is not None else None
 
+    def set_meta(self, key: str, value: str) -> None:
+        with self.connect(immediate=True) as conn:
+            conn.execute(
+                """
+                INSERT INTO image_store_meta (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (str(key), str(value)),
+            )
+
+    def update_meta_dict(self, key: str, updater: Any) -> dict[str, Any]:
+        """在单个写事务内原子读改写 JSON 字典；若已有内容损坏或为空白则报错拒绝覆盖。"""
+        with self.connect(immediate=True) as conn:
+            row = conn.execute("SELECT value FROM image_store_meta WHERE key = ?", (str(key),)).fetchone()
+            if row is None:
+                current: dict[str, Any] = {}
+            else:
+                raw_val = str(row["value"] or "")
+                if not raw_val.strip():
+                    raise ValueError("标记数据异常（内容为空），已拒绝覆盖写入")
+                try:
+                    loaded = json.loads(raw_val)
+                except Exception as exc:
+                    raise ValueError("标记数据损坏，已拒绝覆盖写入") from exc
+                if not isinstance(loaded, dict):
+                    raise ValueError("标记数据格式异常，已拒绝覆盖写入")
+                current = dict(loaded)
+            next_data = updater(current)
+            conn.execute(
+                """
+                INSERT INTO image_store_meta (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (str(key), json.dumps(next_data, ensure_ascii=False)),
+            )
+            return next_data
+
     def is_empty(self) -> bool:
         with self.connect_readonly() as conn:
             for table in ("image_tasks", "image_conversations", "image_tags", "image_index"):
@@ -1015,6 +1052,46 @@ class ImageSQLiteStore:
                 (owner_id, conversation_id),
             ).fetchone()
             return json.loads(row["payload_json"]) if row is not None else None
+
+    def iter_owner_conversations(self, owner_id: str) -> Iterator[dict[str, Any]]:
+        """游标流式遍历单个用户的会话，避免一次性 fetchall 造成内存峰值。"""
+        with self.connect_readonly() as conn:
+            cur = conn.execute(
+                "SELECT payload_json FROM image_conversations WHERE owner_id = ? ORDER BY updated_ts DESC",
+                (owner_id,),
+            )
+            for row in cur:
+                yield json.loads(row["payload_json"])
+
+    def cleanup_owner_conversations(self, owner_id: str, planner: Any) -> dict[str, Any]:
+        """在单个写事务内读取、复核并原子提交跨会话失败清理。"""
+        with self.connect(immediate=True) as conn:
+            rows = conn.execute(
+                "SELECT conversation_id, payload_json FROM image_conversations WHERE owner_id = ? ORDER BY updated_ts DESC",
+                (owner_id,),
+            ).fetchall()
+            conversations = [json.loads(row["payload_json"]) for row in rows]
+            plan = planner(conversations)
+            for conv in plan["updated_conversations"]:
+                updated_row = build_conversation_row(owner_id, conv)
+                conn.execute(
+                    """
+                    UPDATE image_conversations
+                    SET title = ?, updated_at = ?, updated_ts = ?, summary_json = ?, refs_json = ?, payload_json = ?
+                    WHERE owner_id = ? AND conversation_id = ?
+                    """,
+                    (
+                        updated_row[2],
+                        updated_row[3],
+                        updated_row[4],
+                        updated_row[5],
+                        updated_row[6],
+                        updated_row[7],
+                        owner_id,
+                        updated_row[1],
+                    ),
+                )
+            return plan["summary"]
 
     def save_conversations(self, owner_id: str, conversations: list[dict[str, Any]]) -> int:
         saved = 0

@@ -163,7 +163,7 @@ function ImageManagerContent() {
   const [lightboxIndex, setLightboxIndex] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [page, setPage] = useState(previous?.page ?? 1);
-  const [pageSize, setPageSize] = useState<number>(12);
+  const [pageSize, setPageSize] = useState<number>(24);
   const [totalCount, setTotalCount] = useState(0);
   const [unfilteredTotalCount, setUnfilteredTotalCount] = useState(0);
   const [pageCount, setPageCount] = useState(1);
@@ -172,6 +172,7 @@ function ImageManagerContent() {
   const [isSelectingAll, setIsSelectingAll] = useState(false);
   const requestSeqRef = useRef(0);
   const filterEpoch = useRef(0);
+  const listCardRef = useRef<HTMLDivElement>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [deleteStartDate, setDeleteStartDate] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<ManagedImage | null>(null);
@@ -254,15 +255,33 @@ function ImageManagerContent() {
   );
   const allSelected = totalCount > 0 && selectedPaths.length >= totalCount;
 
+  const scrollToListTop = useCallback(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const target = listCardRef.current;
+    if (target) {
+      const top = target.getBoundingClientRect().top + window.scrollY - 12;
+      window.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+    } else {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }, []);
+
+  const goToPage = useCallback((nextPage: number) => {
+    const clamped = Math.min(pageCount, Math.max(1, nextPage));
+    setPage(clamped);
+    scrollToListTop();
+  }, [pageCount, scrollToListTop]);
+
   const handleJumpPage = useCallback(() => {
     const parsed = Number.parseInt(jumpPageInput.trim(), 10);
     if (!Number.isFinite(parsed)) {
       return;
     }
-    const target = Math.min(pageCount, Math.max(1, parsed));
-    setPage(target);
+    goToPage(parsed);
     setJumpPageInput("");
-  }, [jumpPageInput, pageCount]);
+  }, [goToPage, jumpPageInput]);
 
   const loadImages = useCallback(async (targetPage?: number) => {
     const reqId = ++requestSeqRef.current;
@@ -874,7 +893,7 @@ function ImageManagerContent() {
         </DialogContent>
       </Dialog>
 
-      <Card className="rounded-2xl border-white/80 bg-white/90 shadow-sm">
+      <Card ref={listCardRef} className="rounded-2xl border-white/80 bg-white/90 shadow-sm">
         <CardContent className="p-0">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 px-5 py-4">
             <div className="flex flex-wrap items-center gap-3 text-sm text-stone-600">
@@ -1116,6 +1135,7 @@ function ImageManagerContent() {
                 if (!(PAGE_SIZE_OPTIONS as readonly number[]).includes(next)) return;
                 setPageSize(next);
                 setPage(1);
+                scrollToListTop();
                 try {
                   window.localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(next));
                 } catch {
@@ -1142,7 +1162,7 @@ function ImageManagerContent() {
                 disabled={safePage <= 1}
                 title="首页"
                 aria-label="首页"
-                onClick={() => setPage(1)}
+                onClick={() => goToPage(1)}
               >
                 <ChevronsLeft className="size-4" />
               </Button>
@@ -1153,7 +1173,7 @@ function ImageManagerContent() {
                 disabled={safePage <= 1}
                 title="上一页"
                 aria-label="上一页"
-                onClick={() => setPage((value) => Math.max(1, value - 1))}
+                onClick={() => goToPage(safePage - 1)}
               >
                 <ChevronLeft className="size-4" />
               </Button>
@@ -1164,7 +1184,7 @@ function ImageManagerContent() {
                 disabled={safePage >= pageCount}
                 title="下一页"
                 aria-label="下一页"
-                onClick={() => setPage((value) => Math.min(pageCount, value + 1))}
+                onClick={() => goToPage(safePage + 1)}
               >
                 <ChevronRight className="size-4" />
               </Button>
@@ -1175,7 +1195,7 @@ function ImageManagerContent() {
                 disabled={safePage >= pageCount}
                 title="末页"
                 aria-label="末页"
-                onClick={() => setPage(pageCount)}
+                onClick={() => goToPage(pageCount)}
               >
                 <ChevronsRight className="size-4" />
               </Button>

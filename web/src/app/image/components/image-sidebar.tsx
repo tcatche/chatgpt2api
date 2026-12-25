@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Ellipsis, ImageIcon, Images, LoaderCircle, MessageSquarePlus, Pencil, Pin, PinOff, Search, Trash2, X } from "lucide-react";
+import { AlertTriangle, Ellipsis, ImageIcon, Images, LoaderCircle, MessageSquarePlus, Pencil, Pin, PinOff, Search, Trash2, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -14,6 +14,7 @@ type ImageSidebarProps = {
   isLoadingHistory: boolean;
   selectedConversationId: string | null;
   onCreateDraft: () => void;
+  onOpenFailureManager?: () => void;
   onSelectConversation: (id: string) => void;
   onDeleteConversation: (id: string) => void | Promise<void>;
   onCardChange: (id: string, changes: CardChanges) => Promise<void>;
@@ -69,6 +70,7 @@ export function ImageSidebar({
   isLoadingHistory,
   selectedConversationId,
   onCreateDraft,
+  onOpenFailureManager,
   onSelectConversation,
   onDeleteConversation,
   onCardChange,
@@ -80,6 +82,7 @@ export function ImageSidebar({
   const [menuId, setMenuId] = useState<string | null>(null);
   const term = query.trim().toLocaleLowerCase();
   const visible = term ? conversations.filter((item) => item.title.toLocaleLowerCase().includes(term)) : conversations;
+  const totalFailedCount = conversations.reduce((sum, item) => sum + (item.failedCount || 0), 0);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
   const editInputRef = useRef<HTMLInputElement>(null);
@@ -119,8 +122,45 @@ export function ImageSidebar({
               <MessageSquarePlus className="size-4" />
               新建对话
             </Button>
+            {onOpenFailureManager ? (
+              <Button
+                type="button"
+                variant="outline"
+                title="跨会话失败管理（去重排查、导出与清理）"
+                onClick={onOpenFailureManager}
+                className="relative h-10 shrink-0 rounded-xl border-stone-200 bg-white px-3 text-xs font-medium text-stone-700 hover:bg-stone-50 dark:border-white/15 dark:bg-white/5 dark:text-stone-200"
+              >
+                <AlertTriangle className={cn("size-4", totalFailedCount > 0 ? "text-rose-500" : "text-stone-400")} />
+                <span>失败</span>
+                {totalFailedCount > 0 ? (
+                  <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] leading-none font-semibold text-white tabular-nums">
+                    {totalFailedCount > 99 ? "99+" : totalFailedCount}
+                  </span>
+                ) : null}
+              </Button>
+            ) : null}
           </div>
         )}
+        {hideActionButtons && onOpenFailureManager ? (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={onOpenFailureManager}
+            className="h-9 w-full justify-between rounded-xl border-stone-200 bg-white px-3 text-xs font-medium text-stone-700 hover:bg-stone-50 dark:border-white/15 dark:bg-white/5 dark:text-stone-200"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <AlertTriangle className={cn("size-3.5", totalFailedCount > 0 ? "text-rose-500" : "text-stone-400")} />
+              失败管理（跨会话去重）
+            </span>
+            {totalFailedCount > 0 ? (
+              <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] leading-none font-semibold text-white tabular-nums">
+                {totalFailedCount}
+              </span>
+            ) : (
+              <span className="text-[11px] text-stone-400">0</span>
+            )}
+          </Button>
+        ) : null}
 
         <div className="relative">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-stone-400" />

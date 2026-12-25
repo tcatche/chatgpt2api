@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import json
+import re
 import threading
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -37,6 +38,69 @@ def _conversation_key(owner_id: str, conversation_id: str) -> str:
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _normalize_prompt_key(prompt: object) -> str:
+    """将换行符与连续空白归一化为单个空格，用于跨会话提示词去重统计。"""
+    text = str(prompt or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        return ""
+    return re.sub(r"\s+", " ", text)
+
+
+def _prompt_hash(normalized_prompt: str) -> str:
+    return hashlib.sha256(normalized_prompt.encode("utf-8")).hexdigest()[:16]
+
+
+def _derive_turn_status(images: list[dict[str, Any]]) -> str:
+    active = [img for img in images if isinstance(img, dict) and not img.get("removed")]
+    loading = [img for img in active if img.get("status") == "loading"]
+    if loading:
+        return "generating" if any(img.get("taskStatus") == "running" for img in loading) else "queued"
+    if any(img.get("status") == "success" for img in active):
+        return "success"
+    return "error"
+
+
+def _valid_failure_mark(value: object) -> bool:
+    return isinstance(value, str) and value in {"rewrite", "ignored"}
+
+
+def _is_live_image(image: object) -> bool:
+    return (
+        isinstance(image, dict)
+        and not image.get("removed")
+        and not (image.get("status") == "error" and image.get("error") == "图片已删除")
+    )
+
+
+def _is_active_error_image(image: object) -> bool:
+    return _is_live_image(image) and image.get("status") == "error"
+
+
+class ActiveImageTasksConflictError(RuntimeError):
+    """存在进行中的生图任务时拒绝执行跨会话失败清理。"""
+    pass
+
+
+def _has_active_loading_images(conversations: Iterable[dict[str, Any]]) -> bool:
+    for conv in conversations:
+        for turn in conv.get("turns") or []:
+            if not isinstance(turn, dict) or turn.get("resultsDeleted"):
+                continue
+            for image in turn.get("images") or []:
+                if isinstance(image, dict) and not image.get("removed") and image.get("status") == "loading":
+                    return True
+    return False
+
+
+def _first_active_error_message(images: list[dict[str, Any]]) -> str:
+    for image in images:
+        if _is_active_error_image(image):
+            msg = _clean(image.get("error"))
+            if msg:
+                return msg
+    return ""
 
 
 def _timestamp(value: object) -> float:
@@ -562,6 +626,467 @@ class ImageConversationService:
                 self._items.pop(key, None)
                 self._delete_item_file_locked(key)
         return {"ok": True}
+
+    # ------------------------------------------------------------------
+    # Cross-conversation failure aggregation, marks & safe cleanup
+    # ------------------------------------------------------------------
+
+    def _failure_marks_file(self) -> Path:
+        return self.path.with_name("image_failure_marks.json")
+
+    def _read_json_marks_file_locked(self, *, strict: bool = False) -> tuple[dict[str, dict[str, str]], bool]:
+        path = self._failure_marks_file()
+        if not path.is_file():
+            return {}, False
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            if strict:
+                raise ValueError("标记文件损坏，已拒绝覆盖写入") from exc
+            return {}, True
+        if not isinstance(loaded, dict):
+            if strict:
+                raise ValueError("标记文件格式异常，已拒绝覆盖写入")
+            return {}, True
+        result: dict[str, dict[str, str]] = {}
+        corrupted = False
+        for k, v in loaded.items():
+            if not isinstance(v, dict):
+                if strict:
+                    raise ValueError("标记文件结构异常，已拒绝覆盖写入")
+                corrupted = True
+                continue
+            cleaned_owner: dict[str, str] = {}
+            for mk, mv in v.items():
+                if not isinstance(mk, str) or not mk.strip() or not _valid_failure_mark(mv):
+                    if strict:
+                        raise ValueError("标记文件内容异常，已拒绝覆盖写入")
+                    corrupted = True
+                    continue
+                cleaned_owner[mk] = mv
+            result[str(k)] = cleaned_owner
+        return result, corrupted
+
+    def _load_failure_marks(self, owner: str) -> tuple[dict[str, str], bool]:
+        if self._sqlite is not None:
+            raw = self._sqlite.get_meta(f"failure_marks:{owner}")
+            if raw is None:
+                return {}, False
+            if not str(raw).strip():
+                return {}, True
+            try:
+                data = json.loads(raw)
+            except Exception:
+                return {}, True
+            if not isinstance(data, dict):
+                return {}, True
+            cleaned: dict[str, str] = {}
+            corrupted = False
+            for k, v in data.items():
+                if not isinstance(k, str) or not k.strip() or not _valid_failure_mark(v):
+                    corrupted = True
+                    continue
+                cleaned[k] = v
+            return cleaned, corrupted
+        with self._lock:
+            path = self._failure_marks_file()
+            if not path.is_file():
+                return {}, False
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                return {}, True
+            if not isinstance(loaded, dict):
+                return {}, True
+            if owner not in loaded:
+                return {}, False
+            raw_owner = loaded.get(owner)
+            if not isinstance(raw_owner, dict):
+                return {}, True
+            cleaned = {}
+            corrupted = False
+            for mk, mv in raw_owner.items():
+                if not isinstance(mk, str) or not mk.strip() or not _valid_failure_mark(mv):
+                    corrupted = True
+                    continue
+                cleaned[mk] = mv
+            return cleaned, corrupted
+
+    def _iter_owner_conversations(self, owner: str) -> Iterator[dict[str, Any]]:
+        if self._sqlite is not None:
+            yield from self._sqlite.iter_owner_conversations(owner)
+            return
+        with self._lock:
+            items = [dict(item) for item in self._items.values() if item.get("owner_id") == owner]
+        items.sort(key=lambda item: _timestamp(item.get("updatedAt")), reverse=True)
+        yield from items
+
+    def list_prompt_failures(self, identity: dict[str, object]) -> dict[str, Any]:
+        """跨会话按归一化提示词去重聚合失败任务，并统计每条提示词的总失败/总成功次数。"""
+        owner = _owner_id(identity)
+        marks, marks_corrupted = self._load_failure_marks(owner)
+
+        groups: dict[str, dict[str, Any]] = {}
+        has_active_tasks = False
+        for conv in self._iter_owner_conversations(owner):
+            conv_id = _clean(conv.get("id"))
+            conv_title = _clean(conv.get("title")) or "未命名会话"
+            for turn_number, turn in enumerate(conv.get("turns") or [], start=1):
+                if not isinstance(turn, dict) or turn.get("resultsDeleted"):
+                    continue
+                images = [img for img in (turn.get("images") or []) if isinstance(img, dict)]
+                if not has_active_tasks and any(not img.get("removed") and img.get("status") == "loading" for img in images):
+                    has_active_tasks = True
+                if turn.get("promptDeleted"):
+                    continue
+                raw_prompt = str(turn.get("prompt") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+                norm_prompt = _normalize_prompt_key(raw_prompt)
+                if not norm_prompt:
+                    continue
+                p_hash = _prompt_hash(norm_prompt)
+                turn_id = _clean(turn.get("id"))
+                turn_created = _clean(turn.get("createdAt")) or _clean(conv.get("updatedAt"))
+
+                group = groups.get(p_hash)
+                if group is None:
+                    group = {
+                        "prompt_hash": p_hash,
+                        "prompt": raw_prompt,
+                        "normalized_prompt": norm_prompt,
+                        "fail_count": 0,
+                        "success_count": 0,
+                        "latest_at": "",
+                        "latest_ts": -1.0,
+                        "reasons": {},
+                        "conversation_ids": set(),
+                        "occurrences": [],
+                    }
+                    groups[p_hash] = group
+
+                turn_has_error = False
+                for image in images:
+                    if image.get("removed"):
+                        continue
+                    status = image.get("status")
+                    if status == "success":
+                        group["success_count"] += 1
+                    elif _is_active_error_image(image):
+                        turn_has_error = True
+                        reason = image_error_code(image.get("error"), image.get("errorCode"))
+                        group["fail_count"] += 1
+                        group["reasons"][reason] = int(group["reasons"].get(reason) or 0) + 1
+                        group["conversation_ids"].add(conv_id)
+                        group["occurrences"].append({
+                            "conversation_id": conv_id,
+                            "conversation_title": conv_title,
+                            "turn_id": turn_id,
+                            "turn_number": turn_number,
+                            "image_id": _clean(image.get("id")),
+                            "reason": reason,
+                            "error": _clean(image.get("error")) or "生成失败",
+                            "created_at": turn_created,
+                        })
+
+                # 仅由包含有效失败图片的轮次更新最近失败时间与代表提示词原文
+                if turn_has_error:
+                    turn_ts = _timestamp(turn_created)
+                    if turn_ts >= group["latest_ts"]:
+                        group["latest_ts"] = turn_ts
+                        group["latest_at"] = turn_created
+                        group["prompt"] = raw_prompt
+
+        items: list[dict[str, Any]] = []
+        total_failed_images = 0
+        for group in groups.values():
+            if group["fail_count"] <= 0:
+                continue
+            total_failed_images += group["fail_count"]
+            p_hash = group["prompt_hash"]
+            items.append({
+                "prompt_hash": p_hash,
+                "prompt": group["prompt"],
+                "normalized_prompt": group["normalized_prompt"],
+                "fail_count": group["fail_count"],
+                "success_count": group["success_count"],
+                "conversation_count": len(group["conversation_ids"]),
+                "latest_at": group["latest_at"],
+                "mark": marks.get(p_hash, ""),
+                "reasons": group["reasons"],
+                "occurrences": group["occurrences"],
+            })
+
+        items.sort(
+            key=lambda item: (item["fail_count"], -item["success_count"], _timestamp(item["latest_at"])),
+            reverse=True,
+        )
+        return {
+            "items": items,
+            "total_prompts": len(items),
+            "total_failed_images": total_failed_images,
+            "has_active_tasks": has_active_tasks,
+            "marks_corrupted": marks_corrupted,
+        }
+
+    def set_failure_marks(
+        self,
+        identity: dict[str, object],
+        prompt_hashes: list[str],
+        mark: str,
+    ) -> dict[str, Any]:
+        normalized_mark = _clean(mark)
+        if normalized_mark not in {"", "rewrite", "ignored"}:
+            raise ValueError("不支持的标记状态")
+        targets = [_clean(item) for item in prompt_hashes if _clean(item)]
+        if not targets:
+            return {"ok": True, "updated": 0}
+        owner = _owner_id(identity)
+
+        def _apply(current: dict[str, Any]) -> dict[str, str]:
+            next_marks: dict[str, str] = {}
+            for k, v in current.items():
+                if not isinstance(k, str) or not k.strip() or not _valid_failure_mark(v):
+                    raise ValueError("标记数据内容异常，已拒绝覆盖写入")
+                next_marks[k] = v
+            for p_hash in targets:
+                if normalized_mark:
+                    next_marks[p_hash] = normalized_mark
+                else:
+                    next_marks.pop(p_hash, None)
+            return next_marks
+
+        if self._sqlite is not None:
+            self._sqlite.update_meta_dict(f"failure_marks:{owner}", _apply)
+            return {"ok": True, "updated": len(targets)}
+
+        with self._lock:
+            all_marks, _ = self._read_json_marks_file_locked(strict=True)
+            all_marks[owner] = _apply(all_marks.get(owner) or {})
+            path = self._failure_marks_file()
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(all_marks, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(path)
+        return {"ok": True, "updated": len(targets)}
+
+    def cleanup_prompt_failures(
+        self,
+        identity: dict[str, object],
+        prompt_hashes: list[str],
+        *,
+        targets: list[dict[str, Any]] | None = None,
+        reasons: list[str] | None = None,
+        min_fail_count: int = 1,
+        only_never_succeeded: bool = False,
+    ) -> dict[str, Any]:
+        """跨会话安全清理指定提示词的失败占位记录。
+
+        安全保障：
+        - 任意会话存在进行中（loading）任务时拒绝清理，避免并发写回覆盖新状态；
+        - SQLite 在单个 BEGIN IMMEDIATE 事务内原子读取、复核与提交；JSON 在同一 `_lock` 内逐会话落盘，中途写入异常时返回 `partial=True` 与实际已清理范围；
+        - 若传入 targets，则仅清理用户二次确认过的具体 (conversation_id, turn_id, image_id) 交集；
+        - 绝不删除任何成功图片，保留原会话 updatedAt 排序。
+        """
+        target_hashes = {_clean(item) for item in prompt_hashes if _clean(item)}
+        if not target_hashes:
+            return {
+                "ok": True,
+                "removed_images": 0,
+                "deleted_turns": 0,
+                "affected_conversations": 0,
+                "affected_conversation_ids": [],
+            }
+        raw_reasons = list(reasons or [])
+        reason_set = {_clean(r) for r in raw_reasons if _clean(r)}
+        if raw_reasons and not reason_set:
+            raise ValueError("失败原因筛选参数不能为空白")
+        target_keys: set[tuple[str, str, str]] | None = None
+        if targets is not None:
+            target_keys = {
+                (_clean(t.get("conversation_id")), _clean(t.get("turn_id")), _clean(t.get("image_id")))
+                for t in targets
+                if isinstance(t, dict) and _clean(t.get("conversation_id")) and _clean(t.get("turn_id")) and _clean(t.get("image_id"))
+            }
+            if not target_keys:
+                return {
+                    "ok": True,
+                    "removed_images": 0,
+                    "deleted_turns": 0,
+                    "affected_conversations": 0,
+                    "affected_conversation_ids": [],
+                }
+        threshold = max(1, int(min_fail_count or 1))
+        owner = _owner_id(identity)
+
+        def _plan_cleanup(conversations: list[dict[str, Any]]) -> dict[str, Any]:
+            if _has_active_loading_images(conversations):
+                raise ActiveImageTasksConflictError("当前有正在进行的生图任务，请等待任务完成后再清理失败记录")
+
+            # 第一遍复核实时失败次数与现存成功次数
+            matched_fail_counts: dict[str, int] = {}
+            success_counts: dict[str, int] = {}
+            for conv in conversations:
+                conv_id = _clean(conv.get("id"))
+                for turn in conv.get("turns") or []:
+                    if not isinstance(turn, dict) or turn.get("promptDeleted") or turn.get("resultsDeleted"):
+                        continue
+                    turn_id = _clean(turn.get("id"))
+                    norm = _normalize_prompt_key(turn.get("prompt"))
+                    if not norm:
+                        continue
+                    p_hash = _prompt_hash(norm)
+                    if p_hash not in target_hashes:
+                        continue
+                    for image in turn.get("images") or []:
+                        if not isinstance(image, dict) or image.get("removed"):
+                            continue
+                        if image.get("status") == "success":
+                            success_counts[p_hash] = success_counts.get(p_hash, 0) + 1
+                        elif _is_active_error_image(image):
+                            reason = image_error_code(image.get("error"), image.get("errorCode"))
+                            if reason_set and reason not in reason_set:
+                                continue
+                            if target_keys is not None and (conv_id, turn_id, _clean(image.get("id"))) not in target_keys:
+                                continue
+                            matched_fail_counts[p_hash] = matched_fail_counts.get(p_hash, 0) + 1
+
+            eligible_hashes = {
+                p_hash
+                for p_hash in target_hashes
+                if matched_fail_counts.get(p_hash, 0) >= threshold
+                and (not only_never_succeeded or success_counts.get(p_hash, 0) == 0)
+            }
+            if not eligible_hashes:
+                return {
+                    "updated_conversations": [],
+                    "per_conversation_counts": {},
+                    "summary": {
+                        "ok": True,
+                        "removed_images": 0,
+                        "deleted_turns": 0,
+                        "affected_conversations": 0,
+                        "affected_conversation_ids": [],
+                    },
+                }
+
+            updated_conversations: list[dict[str, Any]] = []
+            per_conversation_counts: dict[str, tuple[int, int]] = {}
+            removed_images_total = 0
+            deleted_turns_total = 0
+            affected_conversation_ids: list[str] = []
+
+            for conv in conversations:
+                conv_id = _clean(conv.get("id"))
+                if not conv_id:
+                    continue
+                existing_turns = conv.get("turns") if isinstance(conv.get("turns"), list) else []
+                next_turns: list[Any] = []
+                conv_changed = False
+                conv_removed_images = 0
+                conv_deleted_turns = 0
+
+                for turn in existing_turns:
+                    if not isinstance(turn, dict) or turn.get("promptDeleted") or turn.get("resultsDeleted"):
+                        next_turns.append(turn)
+                        continue
+                    turn_id = _clean(turn.get("id"))
+                    norm = _normalize_prompt_key(turn.get("prompt"))
+                    if not turn_id or not norm or _prompt_hash(norm) not in eligible_hashes:
+                        next_turns.append(turn)
+                        continue
+                    raw_images = [img for img in (turn.get("images") or []) if isinstance(img, dict)]
+                    kept_images: list[dict[str, Any]] = []
+                    removed_in_turn = 0
+                    for image in raw_images:
+                        if _is_active_error_image(image):
+                            reason = image_error_code(image.get("error"), image.get("errorCode"))
+                            in_reason = not reason_set or reason in reason_set
+                            in_target = target_keys is None or (conv_id, turn_id, _clean(image.get("id"))) in target_keys
+                            if in_reason and in_target:
+                                removed_in_turn += 1
+                                continue
+                        kept_images.append(image)
+
+                    if removed_in_turn == 0:
+                        next_turns.append(turn)
+                        continue
+                    conv_changed = True
+                    conv_removed_images += removed_in_turn
+                    has_live_remaining = any(_is_live_image(img) for img in kept_images)
+                    if not has_live_remaining:
+                        conv_deleted_turns += 1
+                        continue
+                    next_status = _derive_turn_status(kept_images)
+                    next_turn = {
+                        **turn,
+                        "images": kept_images,
+                        "status": next_status,
+                    }
+                    if next_status == "error":
+                        recomputed_err = _first_active_error_message(kept_images)
+                        if recomputed_err:
+                            next_turn["error"] = recomputed_err
+                        else:
+                            next_turn.pop("error", None)
+                    else:
+                        next_turn.pop("error", None)
+                    next_turns.append(next_turn)
+
+                if not conv_changed:
+                    continue
+                updated_conversations.append({
+                    **conv,
+                    "turns": next_turns,
+                    "updatedAt": _clean(conv.get("updatedAt")) or _now_iso(),
+                })
+                per_conversation_counts[conv_id] = (conv_removed_images, conv_deleted_turns)
+                removed_images_total += conv_removed_images
+                deleted_turns_total += conv_deleted_turns
+                affected_conversation_ids.append(conv_id)
+
+            return {
+                "updated_conversations": updated_conversations,
+                "per_conversation_counts": per_conversation_counts,
+                "summary": {
+                    "ok": True,
+                    "removed_images": removed_images_total,
+                    "deleted_turns": deleted_turns_total,
+                    "affected_conversations": len(affected_conversation_ids),
+                    "affected_conversation_ids": affected_conversation_ids,
+                },
+            }
+
+        if self._sqlite is not None:
+            return self._sqlite.cleanup_owner_conversations(owner, _plan_cleanup)
+
+        with self._lock:
+            owned_convs = [dict(item) for item in self._items.values() if item.get("owner_id") == owner]
+            plan = _plan_cleanup(owned_convs)
+            persisted_ids: list[str] = []
+            persisted_images = 0
+            persisted_turns = 0
+            counts_by_conv = plan.get("per_conversation_counts") or {}
+            for updated in plan["updated_conversations"]:
+                conv_id = _clean(updated.get("id"))
+                key = _conversation_key(owner, conv_id)
+                updated_with_owner = {**updated, "owner_id": owner}
+                try:
+                    self._write_item_locked(key, updated_with_owner)
+                except Exception:
+                    if persisted_ids:
+                        return {
+                            "ok": False,
+                            "partial": True,
+                            "removed_images": persisted_images,
+                            "deleted_turns": persisted_turns,
+                            "affected_conversations": len(persisted_ids),
+                            "affected_conversation_ids": persisted_ids,
+                        }
+                    raise
+                self._items[key] = updated_with_owner
+                conv_imgs, conv_turns = counts_by_conv.get(conv_id, (0, 0))
+                persisted_ids.append(conv_id)
+                persisted_images += conv_imgs
+                persisted_turns += conv_turns
+            return plan["summary"]
 
     @staticmethod
     def _public(item: dict[str, Any]) -> dict[str, Any]:

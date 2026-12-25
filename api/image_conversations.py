@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from api.support import require_identity
-from services.image_conversation_service import image_conversation_service
+from services.image_conversation_service import ActiveImageTasksConflictError, image_conversation_service
 
 
 class SaveImageConversationsRequest(BaseModel):
@@ -29,6 +29,25 @@ class PatchImageConversationTurnsRequest(BaseModel):
     updatedAt: str = ""
 
 
+class SetPromptFailureMarksRequest(BaseModel):
+    prompt_hashes: list[str] = Field(default_factory=list)
+    mark: Literal["", "rewrite", "ignored"] = ""
+
+
+class CleanupFailureTarget(BaseModel):
+    conversation_id: str = Field(min_length=1)
+    turn_id: str = Field(min_length=1)
+    image_id: str = Field(min_length=1)
+
+
+class CleanupPromptFailuresRequest(BaseModel):
+    prompt_hashes: list[str] = Field(min_length=1)
+    targets: list[CleanupFailureTarget] = Field(min_length=1)
+    reasons: list[str] = Field(default_factory=list)
+    min_fail_count: int = Field(default=1, ge=1)
+    only_never_succeeded: bool = False
+
+
 def create_router() -> APIRouter:
     router = APIRouter()
 
@@ -36,6 +55,49 @@ def create_router() -> APIRouter:
     async def list_image_conversations(authorization: str | None = Header(default=None)):
         identity = require_identity(authorization)
         return await run_in_threadpool(image_conversation_service.list_conversations, identity)
+
+    @router.get("/api/image-conversations/failures")
+    async def list_prompt_failures(authorization: str | None = Header(default=None)):
+        identity = require_identity(authorization)
+        return await run_in_threadpool(image_conversation_service.list_prompt_failures, identity)
+
+    @router.post("/api/image-conversations/failures/marks")
+    async def set_prompt_failure_marks(
+        body: SetPromptFailureMarksRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        identity = require_identity(authorization)
+        try:
+            return await run_in_threadpool(
+                image_conversation_service.set_failure_marks,
+                identity,
+                body.prompt_hashes,
+                body.mark,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+
+    @router.post("/api/image-conversations/failures/cleanup")
+    async def cleanup_prompt_failures(
+        body: CleanupPromptFailuresRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        identity = require_identity(authorization)
+        raw_targets = [item.model_dump() for item in body.targets]
+        try:
+            return await run_in_threadpool(
+                image_conversation_service.cleanup_prompt_failures,
+                identity,
+                body.prompt_hashes,
+                targets=raw_targets,
+                reasons=body.reasons,
+                min_fail_count=body.min_fail_count,
+                only_never_succeeded=body.only_never_succeeded,
+            )
+        except ActiveImageTasksConflictError as exc:
+            raise HTTPException(status_code=409, detail={"error": str(exc)}) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
 
     @router.get("/api/image-conversations/{conversation_id}")
     async def get_image_conversation(conversation_id: str, authorization: str | None = Header(default=None)):

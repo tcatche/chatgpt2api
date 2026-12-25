@@ -123,7 +123,7 @@ def create_router(app_version: str) -> APIRouter:
         tags: str = "",
         kind: str = Query(default="", pattern="^(reference|generated)?$"),
         page: int | None = None,
-        page_size: int = 12,
+        page_size: int = 24,
         authorization: str | None = Header(default=None),
     ):
         identity = require_admin(authorization)

@@ -406,6 +406,82 @@ export async function clearImageConversations(): Promise<void> {
   });
 }
 
+export type FailureMark = "" | "rewrite" | "ignored";
+
+export type PromptFailureOccurrence = {
+  conversation_id: string;
+  conversation_title: string;
+  turn_id: string;
+  turn_number: number;
+  image_id: string;
+  reason: string;
+  error: string;
+  created_at: string;
+};
+
+export type PromptFailureGroup = {
+  prompt_hash: string;
+  prompt: string;
+  normalized_prompt: string;
+  fail_count: number;
+  success_count: number;
+  conversation_count: number;
+  latest_at: string;
+  mark: FailureMark;
+  reasons: Record<string, number>;
+  occurrences: PromptFailureOccurrence[];
+};
+
+export type PromptFailureListResponse = {
+  items: PromptFailureGroup[];
+  total_prompts: number;
+  total_failed_images: number;
+  has_active_tasks: boolean;
+  marks_corrupted?: boolean;
+};
+
+export type CleanupFailureTarget = {
+  conversation_id: string;
+  turn_id: string;
+  image_id: string;
+};
+
+export type CleanupPromptFailuresResponse = {
+  ok: boolean;
+  partial?: boolean;
+  removed_images: number;
+  deleted_turns: number;
+  affected_conversations: number;
+  affected_conversation_ids: string[];
+};
+
+export async function listPromptFailures(): Promise<PromptFailureListResponse> {
+  return httpRequest<PromptFailureListResponse>("/api/image-conversations/failures");
+}
+
+export async function setPromptFailureMarks(
+  promptHashes: string[],
+  mark: FailureMark,
+): Promise<{ ok: boolean; updated: number }> {
+  return httpRequest<{ ok: boolean; updated: number }>("/api/image-conversations/failures/marks", {
+    method: "POST",
+    body: { prompt_hashes: promptHashes, mark },
+  });
+}
+
+export async function cleanupPromptFailures(payload: {
+  prompt_hashes: string[];
+  targets: CleanupFailureTarget[];
+  reasons?: string[];
+  min_fail_count?: number;
+  only_never_succeeded?: boolean;
+}): Promise<CleanupPromptFailuresResponse> {
+  return httpRequest<CleanupPromptFailuresResponse>("/api/image-conversations/failures/cleanup", {
+    method: "POST",
+    body: payload,
+  });
+}
+
 export function getImageConversationStats(conversation: ImageConversation | null): ImageConversationStats {
   if (!conversation) {
     return { queued: 0, running: 0 };

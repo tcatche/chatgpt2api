@@ -290,7 +290,7 @@ def list_images(
     conversation_id: str = "",
     tags: list[str] | None = None,
     page: int | None = None,
-    page_size: int = 12,
+    page_size: int = 24,
     kind: str = "",
     owner_id: str | None = None,
 ) -> dict[str, object]:
@@ -338,7 +338,7 @@ def list_images(
     total = len(matched_items)
     unfiltered_total = len(conversation_items)
     if page is not None:
-        safe_page_size = max(1, min(int(page_size or 12), 200))
+        safe_page_size = max(1, min(int(page_size or 24), 200))
         page_count = max(1, math.ceil(total / safe_page_size))
         safe_page = max(1, min(int(page), page_count))
         start = (safe_page - 1) * safe_page_size
@@ -359,7 +359,7 @@ def list_images(
         "total": total,
         "unfiltered_total": unfiltered_total,
         "page": 1,
-        "page_size": total or max(1, int(page_size or 12)),
+        "page_size": total or max(1, int(page_size or 24)),
         "page_count": 1,
         "conversations": _conversation_summaries(refs, all_items, date_items),
         "unlinked_count": unlinked_count,

@@ -9,6 +9,7 @@ import { filterTurns, loadingState, retryReason, type ImageFilter } from "@/app/
 import { ImageComposer, resolveSizePreset } from "@/app/image/components/image-composer";
 import type { EditedRetry } from "@/app/image/components/retry-prompt-editor";
 import { ConversationToolbar } from "@/app/image/components/conversation-toolbar";
+import { FailureManagerDialog } from "@/app/image/components/failure-manager-dialog";
 import { ImageDrawingDialog } from "@/app/image/components/image-drawing-dialog";
 import { ImageResults, buildTurnLightboxImages, hasTurnLightboxImages, type ImageLightboxGroup, type ImageLightboxGroupKind, type ImageLightboxItem } from "@/app/image/components/image-results";
 import { ImageSidebar } from "@/app/image/components/image-sidebar";
@@ -560,6 +561,8 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
   const [imageModel, setImageModel] = useState<ImageModel>("gpt-image-2");
   const [imageModels, setImageModels] = useState<ImageModel[]>(FALLBACK_IMAGE_MODELS);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isFailureManagerOpen, setIsFailureManagerOpen] = useState(false);
+  const [jumpRevision, setJumpRevision] = useState(0);
   const [referenceImages, setReferenceImages] = useState<StoredReferenceImage[]>([]);
   const [maskImages, setMaskImages] = useState<StoredReferenceImage[]>([]);
   const [conversations, setConversations] = useState<ImageConversationSummary[]>([]);
@@ -960,18 +963,21 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
       const frame = requestAnimationFrame(() => {
         const turn = Array.from(element.querySelectorAll<HTMLElement>("[data-turn-id]"))
           .find((node) => node.dataset.turnId === target.turnId);
-        const image = Array.from(turn?.querySelectorAll<HTMLElement>("[data-image-key]") ?? [])
-          .find((node) => node.dataset.imageKey === target.imageKey);
+        const image = target.imageKey
+          ? Array.from(turn?.querySelectorAll<HTMLElement>("[data-image-key]") ?? [])
+              .find((node) => node.dataset.imageKey === target.imageKey)
+          : undefined;
         sourceTarget.current = null;
         element.style.visibility = "";
         isRestoringScrollRef.current = false;
-        if (!image) {
-          toast.message("原图位置已变更或图片已删除");
+        const highlightTarget = target.imageKey ? image : turn;
+        if (!highlightTarget) {
+          toast.message(target.imageKey ? "原图位置已变更或图片已删除" : "目标轮次已删除或已变更");
           turn?.scrollIntoView({ block: "center" });
           return;
         }
-        image.scrollIntoView({ block: "center" });
-        image.animate(
+        highlightTarget.scrollIntoView({ block: "center" });
+        highlightTarget.animate(
           [{ outline: "3px solid #0ea5e9", outlineOffset: "3px" }, { outline: "3px solid transparent", outlineOffset: "6px" }],
           { duration: 2400 },
         );
@@ -1018,7 +1024,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
 
     const btn = scrollToLatestBtnRef.current;
     if (btn) btn.style.display = "";
-  }, [selectedConversation?.id, selectedConversation?.updatedAt, selectedConversation?.turns.length, scrollResultsToLatest, isConversationLoading]);
+  }, [selectedConversation?.id, selectedConversation?.updatedAt, selectedConversation?.turns.length, scrollResultsToLatest, isConversationLoading, jumpRevision]);
 
   useEffect(() => {
     // 等历史列表恢复选中项后再写入，避免首次渲染把上次会话清掉。
@@ -1113,13 +1119,17 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
       if (inFlight) {
         return inFlight;
       }
-      const task = (async () => {
+      let task!: Promise<ImageConversation | null>;
+      task = (async () => {
         const loaded = await getImageConversation(id);
-        if (!loaded) {
+        if (!loaded || hydratingConversationsRef.current.get(id) !== task) {
           return null;
         }
         // 恢复中断的轮次 / 同步任务状态（仅针对该会话）
         const recovered = await recoverConversationHistory(loaded);
+        if (hydratingConversationsRef.current.get(id) !== task) {
+          return null;
+        }
         putHydratedConversation(recovered);
         if (selectedConversationIdRef.current === recovered.id) {
           setActiveConversation(recovered);
@@ -1139,7 +1149,9 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
       try {
         return await task;
       } finally {
-        hydratingConversationsRef.current.delete(id);
+        if (hydratingConversationsRef.current.get(id) === task) {
+          hydratingConversationsRef.current.delete(id);
+        }
       }
     },
     [putHydratedConversation],
@@ -2742,6 +2754,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
             isLoadingHistory={isLoadingHistory}
             selectedConversationId={selectedConversationId}
             onCreateDraft={handleCreateDraft}
+            onOpenFailureManager={() => setIsFailureManagerOpen(true)}
             onSelectConversation={setSelectedConversationId}
             onDeleteConversation={openDeleteConversationConfirm}
             onCardChange={handleCardChange}
@@ -2767,6 +2780,10 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
                   handleCreateDraft();
                   setIsHistoryOpen(false);
                 }}
+                onOpenFailureManager={() => {
+                  setIsHistoryOpen(false);
+                  setIsFailureManagerOpen(true);
+                }}
                 onSelectConversation={(id) => {
                   setSelectedConversationId(id);
                   setIsHistoryOpen(false);
@@ -2780,6 +2797,45 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
             </div>
           </DialogContent>
         </Dialog>
+
+        <FailureManagerDialog
+          open={isFailureManagerOpen}
+          onOpenChange={setIsFailureManagerOpen}
+          hasActiveTasks={activeTaskCount > 0}
+          formatTime={formatConversationTime}
+          onJumpToTurn={(conversationId, turnId) => {
+            sourceTarget.current = { conversationId, turnId, imageKey: "" };
+            setFilter("all");
+            setKeepFromTurnId(turnId);
+            if (selectedConversationId === conversationId) {
+              setJumpRevision((v) => v + 1);
+            } else {
+              setSelectedConversationId(conversationId);
+            }
+          }}
+          onCleanedConversations={async (affectedIds) => {
+            for (const id of affectedIds) {
+              hydratedConversationsRef.current.delete(id);
+              hydratingConversationsRef.current.delete(id);
+            }
+            const refreshed = await listImageConversations();
+            const merged = sortImageConversations(
+              refreshed.map((item) => {
+                const cached = hydratedConversationsRef.current.get(item.id);
+                return cached ? summaryFromConversation(cached, item) : item;
+              }),
+            );
+            conversationsRef.current = merged;
+            setConversations(merged);
+            const activeId = selectedConversationIdRef.current;
+            if (activeId && affectedIds.includes(activeId)) {
+              const reloaded = await hydrateConversation(activeId);
+              if (reloaded && selectedConversationIdRef.current === activeId) {
+                setActiveConversation(reloaded);
+              }
+            }
+          }}
+        />
 
         <div className="flex min-h-0 flex-col gap-1 sm:gap-4">
           <div className="flex h-8 shrink-0 items-center justify-between gap-2 px-2 lg:hidden">

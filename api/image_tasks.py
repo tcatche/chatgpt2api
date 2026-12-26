@@ -59,6 +59,11 @@ async def filter_or_log(call: LoggedCall, text: str) -> None:
 def create_router() -> APIRouter:
     router = APIRouter()
 
+    @router.get("/api/image-tasks/summary")
+    async def get_image_task_summary(authorization: str | None = Header(default=None)):
+        identity = require_identity(authorization)
+        return await run_in_threadpool(image_task_service.get_active_summary, identity)
+
     @router.get("/api/image-tasks")
     async def list_image_tasks(
         ids: str = Query(default=""),

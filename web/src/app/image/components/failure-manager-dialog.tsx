@@ -116,7 +116,7 @@ export function FailureManagerDialog({
   const requestSeqRef = useRef(0);
 
   const [query, setQuery] = useState("");
-  const [minFailCount, setMinFailCount] = useState<number>(1);
+  const [minFailCount, setMinFailCount] = useState<number>(5);
   const [successFilter, setSuccessFilter] = useState<SuccessFilter>("all");
   const [markFilter, setMarkFilter] = useState<MarkFilter>("active");
   const [reasonPreset, setReasonPreset] = useState<ReasonPreset>("all");

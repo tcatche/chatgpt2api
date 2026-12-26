@@ -312,6 +312,22 @@ class ImageTaskService:
                 self._save_locked()
         return results
 
+    def get_active_summary(self, identity: dict[str, object]) -> dict[str, int]:
+        """纯内存统计当前用户排队中与运行中的生图任务数，供顶栏全局状态使用。"""
+        owner = _owner_id(identity)
+        queued = 0
+        running = 0
+        with self._lock:
+            for task in self._tasks.values():
+                if task.get("owner_id") != owner:
+                    continue
+                status = task.get("status")
+                if status == TASK_STATUS_QUEUED:
+                    queued += 1
+                elif status == TASK_STATUS_RUNNING:
+                    running += 1
+        return {"queued": queued, "running": running, "active": queued + running}
+
     def list_tasks(self, identity: dict[str, object], task_ids: list[str]) -> dict[str, Any]:
         owner = _owner_id(identity)
         requested_ids = [_clean(task_id) for task_id in task_ids if _clean(task_id)]

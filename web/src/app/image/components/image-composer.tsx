@@ -1,5 +1,5 @@
 "use client";
-import { ArrowUp, Brush, ChevronDown, ImagePlus, Info, LoaderCircle, Plus, RectangleHorizontal, RectangleVertical, Square, X } from "lucide-react";
+import { ArrowUp, Brush, ChevronDown, ImagePlus, Info, Plus, RectangleHorizontal, RectangleVertical, Square, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type RefObject } from "react";
 
 import { ImageLightbox } from "@/components/image-lightbox";
@@ -21,7 +21,6 @@ type ImageComposerProps = {
   imageQuality: string;
   imageModel: ImageModel;
   imageModels: ImageModel[];
-  activeTaskCount: number;
   referenceImages: StoredReferenceImage[];
   maskImages: StoredReferenceImage[];
   textareaRef: RefObject<HTMLTextAreaElement | null>;
@@ -109,7 +108,6 @@ export function ImageComposer({
   imageQuality,
   imageModel,
   imageModels,
-  activeTaskCount,
   referenceImages,
   maskImages,
   textareaRef,
@@ -486,12 +484,6 @@ export function ImageComposer({
                 className="flex shrink-0 items-center gap-1.5 sm:hidden"
                 onClick={(event) => event.stopPropagation()}
               >
-                {activeTaskCount > 0 ? (
-                  <div className="flex shrink-0 items-center gap-1 rounded-full bg-amber-50 px-2 py-1 text-[10px] font-medium text-amber-700">
-                    <LoaderCircle className="size-3 animate-spin" />
-                    {activeTaskCount}
-                  </div>
-                ) : null}
                 <button
                   type="button"
                   onClick={handleComposerSubmit}
@@ -561,12 +553,6 @@ export function ImageComposer({
                     <span className="hidden sm:inline">草图</span>
                   </Button>
                   <span className="order-3 flex items-center gap-1.5">{conversationToolbar}</span>
-                  {activeTaskCount > 0 && (
-                    <div className="order-4 flex shrink-0 items-center gap-1 rounded-full bg-amber-50 px-2 py-1 text-[10px] font-medium text-amber-700 sm:gap-1.5 sm:px-2.5 sm:py-1.5 sm:text-[11px]">
-                      <LoaderCircle className="size-3 animate-spin" />
-                      {activeTaskCount}<span className="hidden sm:inline"> 个任务处理中</span>
-                    </div>
-                  )}
                   <div className="order-2 relative flex h-7 min-w-0 shrink items-center rounded-full bg-transparent text-[11px] sm:h-auto sm:shrink-0 sm:text-xs">
                     <button
                       ref={sizeMenuBtnRef}

@@ -517,6 +517,54 @@ class ImageTaskServiceTests(unittest.TestCase):
             gate.set()
             wait_for_task(service, OWNER, "owned-task", "success")
 
+    def test_get_active_summary_counts_queued_and_running_by_owner(self):
+        from fastapi.testclient import TestClient
+        from api import create_app
+
+        for backend_name in ("json", "sqlite"):
+            with tempfile.TemporaryDirectory() as tmp_dir, self.subTest(backend=backend_name):
+                started = threading.Event()
+                gate = threading.Event()
+
+                def handler(_payload):
+                    started.set()
+                    gate.wait(timeout=3.0)
+                    return {"data": [{"url": "http://example.test/image.png"}]}
+
+                root = Path(tmp_dir)
+                store = ImageSQLiteStore(root / "tasks.db") if backend_name == "sqlite" else None
+                service = ImageTaskService(
+                    root / "image_tasks.json",
+                    generation_handler=handler,
+                    edit_handler=handler,
+                    retention_days_getter=lambda: 30,
+                    sqlite_store=store,
+                )
+                with mock.patch.object(config, "data", {**config.data, "image_max_concurrency": 1}):
+                    service.submit_generation(OWNER, client_task_id="t1", prompt="cat", model="gpt-image-2", size=None, base_url="http://local.test")
+                    self.assertTrue(started.wait(timeout=2.0))
+                    wait_for_task(service, OWNER, "t1", "running")
+                    service.submit_generation(OWNER, client_task_id="t2", prompt="dog", model="gpt-image-2", size=None, base_url="http://local.test")
+                    service.submit_generation(OTHER_OWNER, client_task_id="other1", prompt="bird", model="gpt-image-2", size=None, base_url="http://local.test")
+
+                    self.assertEqual(service.get_active_summary(OWNER), {"queued": 1, "running": 1, "active": 2})
+                    self.assertEqual(service.get_active_summary(OTHER_OWNER), {"queued": 1, "running": 0, "active": 1})
+
+                    if backend_name == "sqlite":
+                        app = create_app()
+                        with mock.patch("api.image_tasks.require_identity", return_value=OWNER), \
+                             mock.patch("api.image_tasks.image_task_service", service):
+                            resp = TestClient(app).get("/api/image-tasks/summary", headers={"Authorization": "Bearer test"})
+                            self.assertEqual(resp.status_code, 200)
+                            self.assertEqual(resp.json(), {"queued": 1, "running": 1, "active": 2})
+
+                    gate.set()
+                    wait_for_task(service, OWNER, "t1", "success")
+                    wait_for_task(service, OWNER, "t2", "success")
+                    wait_for_task(service, OTHER_OWNER, "other1", "success")
+                    self.assertEqual(service.get_active_summary(OWNER), {"queued": 0, "running": 0, "active": 0})
+                    self.assertEqual(service.get_active_summary(OTHER_OWNER), {"queued": 0, "running": 0, "active": 0})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -384,12 +384,22 @@ export type AccountSummaryResponse = {
   total: number;
 };
 
+export type ImageTaskSummaryResponse = {
+  queued: number;
+  running: number;
+  active: number;
+};
+
 export async function fetchAccounts() {
   return httpRequest<AccountListResponse>("/api/accounts");
 }
 
 export async function fetchAccountsSummary() {
   return httpRequest<AccountSummaryResponse>("/api/accounts/summary");
+}
+
+export async function fetchImageTaskSummary() {
+  return httpRequest<ImageTaskSummaryResponse>("/api/image-tasks/summary");
 }
 
 export async function fetchModels() {

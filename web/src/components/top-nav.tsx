@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import { Menu } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { LoaderCircle, Menu } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 
 import { HeaderActions } from "@/components/header-actions";
@@ -10,7 +10,13 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetClose, SheetContent, SheetFooter, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import webConfig from "@/constants/common-env";
-import { fetchAccountsSummary, fetchThirdPartyApps, type ThirdPartyAppsSettings } from "@/lib/api";
+import {
+  fetchAccountsSummary,
+  fetchImageTaskSummary,
+  fetchThirdPartyApps,
+  type ImageTaskSummaryResponse,
+  type ThirdPartyAppsSettings,
+} from "@/lib/api";
 import { getValidatedAuthSession, invalidateValidatedAuthSession } from "@/lib/auth-session";
 import { cn } from "@/lib/utils";
 import { clearStoredAuthSession, type StoredAuthSession } from "@/store/auth";
@@ -45,6 +51,9 @@ export function TopNav() {
   const [thirdPartyApps, setThirdPartyApps] = useState<ThirdPartyAppsSettings | null>(null);
   const [isCanvasDialogOpen, setIsCanvasDialogOpen] = useState(false);
   const [availableQuota, setAvailableQuota] = useState<number | null>(null);
+  const [taskSummary, setTaskSummary] = useState<ImageTaskSummaryResponse>({ queued: 0, running: 0, active: 0 });
+  const taskSummarySeqRef = useRef(0);
+  const prevActiveTasksRef = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -99,7 +108,7 @@ export function TopNav() {
     };
   }, [session]);
 
-  // 号池管理右上角的额度角标：改用轻量汇总接口，窗口聚焦时 30 秒节流刷新
+  // 号池额度角标：改用轻量汇总接口，窗口聚焦时 30 秒节流刷新，生图任务清空时同步刷新一次
   useEffect(() => {
     if (!session || session.role !== "admin") {
       setAvailableQuota(null);
@@ -123,13 +132,79 @@ export function TopNav() {
       }
     };
     const handleFocus = () => void load(false);
+    const handleForceRefresh = () => void load(true);
     void load(true);
     window.addEventListener("focus", handleFocus);
+    window.addEventListener("accounts-summary-refresh", handleForceRefresh);
     return () => {
       active = false;
       window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("accounts-summary-refresh", handleForceRefresh);
     };
   }, [session]);
+
+  const refreshTaskSummary = useCallback(async () => {
+    const seq = ++taskSummarySeqRef.current;
+    try {
+      const data = await fetchImageTaskSummary();
+      if (seq !== taskSummarySeqRef.current) return;
+      const next = {
+        queued: Math.max(0, Number(data.queued || 0)),
+        running: Math.max(0, Number(data.running || 0)),
+        active: Math.max(0, Number(data.active || 0)),
+      };
+      const hadActive = prevActiveTasksRef.current > 0;
+      prevActiveTasksRef.current = next.active;
+      setTaskSummary(next);
+      if (hadActive && next.active === 0) {
+        window.dispatchEvent(new Event("accounts-summary-refresh"));
+      }
+    } catch {
+      // 汇总读取失败时保留上一次计数
+    }
+  }, []);
+
+  // 全局生图任务状态：切页/聚焦/生图提交取消时同步；空闲时零轮询
+  useEffect(() => {
+    if (!session) {
+      taskSummarySeqRef.current += 1;
+      prevActiveTasksRef.current = 0;
+      setTaskSummary({ queued: 0, running: 0, active: 0 });
+      return;
+    }
+    let lastFocusRefresh = 0;
+    const handleImmediate = () => void refreshTaskSummary();
+    const handleFocus = () => {
+      const now = Date.now();
+      if (now - lastFocusRefresh < 10_000) return;
+      lastFocusRefresh = now;
+      void refreshTaskSummary();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") handleFocus();
+    };
+    void refreshTaskSummary();
+    window.addEventListener("image-active-tasks-changed", handleImmediate);
+    window.addEventListener("focus", handleFocus);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener("image-active-tasks-changed", handleImmediate);
+      window.removeEventListener("focus", handleFocus);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [session, pathname, refreshTaskSummary]);
+
+  // 仅当存在进行中任务且页面可见时，每 5 秒轻量同步一次，确保在图片管理/号池等页面也能实时递减清零
+  useEffect(() => {
+    if (!session || taskSummary.active <= 0) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      void refreshTaskSummary();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [session, taskSummary.active, refreshTaskSummary]);
 
   const handleLogout = async () => {
     invalidateValidatedAuthSession();
@@ -214,20 +289,38 @@ export function TopNav() {
                 </SheetFooter>
               </SheetContent>
             </Sheet>
-            <Link
-              href="/image"
-              className="relative shrink-0 py-1 text-[15px] font-bold tracking-tight text-stone-950 transition hover:text-stone-700 dark:text-stone-50 dark:hover:text-white"
-            >
-              chatgpt2api
-              {availableQuota !== null && availableQuota > 0 ? (
-                <span
-                  className="pointer-events-none absolute -top-0.5 left-full ml-0.5 rounded text-[10px] font-semibold leading-4 text-emerald-600 dark:text-emerald-400"
-                  title={`可用额度 ${availableQuota}`}
-                >
-                  {availableQuota}
-                </span>
+            <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+              <Link
+                href="/image"
+                className="shrink-0 py-1 text-sm font-bold tracking-tight text-stone-950 transition hover:text-stone-700 sm:text-[15px] dark:text-stone-50 dark:hover:text-white"
+              >
+                chatgpt2api
+              </Link>
+              {(availableQuota !== null && availableQuota > 0) || taskSummary.active > 0 ? (
+                <div className="flex shrink-0 items-center gap-1 text-[10px] font-semibold tabular-nums sm:text-[11px]">
+                  {availableQuota !== null && availableQuota > 0 ? (
+                    <Link
+                      href="/accounts"
+                      title={`可用生图额度 ${availableQuota}（点击查看号池）`}
+                      className="inline-flex h-5 items-center rounded-full bg-emerald-50 px-1.5 text-emerald-700 transition hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    >
+                      {availableQuota}
+                    </Link>
+                  ) : null}
+                  {taskSummary.active > 0 ? (
+                    <Link
+                      href="/image"
+                      title={`进行中 ${taskSummary.running} · 排队 ${taskSummary.queued}（点击返回生图页）`}
+                      className="inline-flex h-5 items-center gap-1 rounded-full bg-amber-50 px-1.5 text-amber-700 transition hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300"
+                    >
+                      <LoaderCircle className="size-3 animate-spin" />
+                      <span>{taskSummary.active}</span>
+                      <span className="hidden lg:inline">处理中</span>
+                    </Link>
+                  ) : null}
+                </div>
               ) : null}
-            </Link>
+            </div>
             <HeaderActions className="ml-auto sm:hidden" showGithubText={false} />
           </div>
           <nav className="hide-scrollbar -mx-1 hidden min-w-0 flex-1 gap-1 overflow-x-auto px-1 sm:mx-0 sm:flex sm:justify-center sm:gap-8 sm:overflow-visible sm:px-0">

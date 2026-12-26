@@ -3070,7 +3070,7 @@ class OpenAIBackendAPI:
         try:
             response = self._start_image_generation(prompt, requirements, conduit_token, model, references)
         except UpstreamHTTPError as exc:
-            if not used_cache or not is_invalid_cached_file_error(exc):
+            if not used_cache or not (is_invalid_cached_file_error(exc) or exc.status_code == 500):
                 raise
             logger.warning({
                 "event": "image_file_cache_fallback",

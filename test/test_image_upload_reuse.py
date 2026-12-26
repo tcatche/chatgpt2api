@@ -384,6 +384,26 @@ class UploadLimitAndReuseTests(unittest.TestCase):
         self.assertEqual(seen_file_ids, ["file_2", "file_99"])
         self.assertEqual(seq["n"], 2)  # 复用 file_99，未重复上传！
 
+        # 4. 命中缓存后 /backend-api/f/conversation 报 500：走同一套回退，清掉失效 file_id、重传并自动重试成功
+        seen_500: list[str] = []
+
+        def start_500_then_ok(prompt, req, conduit, model, references):
+            seen_500.append(references[0]["file_id"])
+            if len(seen_500) == 1:
+                raise UpstreamHTTPError(
+                    status_code=500,
+                    context="/backend-api/f/conversation",
+                    body={"detail": "Hmm...something seems to have gone wrong."},
+                )
+            return mock.Mock()
+
+        backend._start_image_generation = start_500_then_ok  # type: ignore[method-assign]
+        out_500 = list(backend._stream_picture_conversation("draw", "gpt-image-2", [img]))
+        self.assertEqual(out_500, ["ok"])
+        self.assertEqual(seen_500, ["file_99", "file_3"])
+        self.assertEqual(seq["n"], 3)
+        self.assertEqual(_get_cached_image_upload("uid:u_1", image_cache_hash(img))["file_id"], "file_3")
+
     def test_local_file_path_hash_changes_on_modification(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "ref.png"

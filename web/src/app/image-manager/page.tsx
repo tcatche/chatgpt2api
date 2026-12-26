@@ -1078,6 +1078,24 @@ function ImageManagerContent() {
                       <PopoverContent align="start" className="w-56 p-2">
                         <div className="space-y-2">
                           <div className="text-xs font-medium text-stone-500">添加标签</div>
+                          {allTags.filter((t) => !(item.tags ?? []).includes(t)).length > 0 ? (
+                            <div className="flex flex-wrap gap-1 border-b border-stone-100 pb-2">
+                              {allTags.filter((t) => !(item.tags ?? []).includes(t)).map((tag) => (
+                                <button
+                                  key={tag}
+                                  type="button"
+                                  onClick={() => {
+                                    void handleSetTags(item, [...(item.tags ?? []), tag]);
+                                    setTagEditTarget(null);
+                                  }}
+                                >
+                                  <Badge variant="outline" className="cursor-pointer rounded-md text-[10px] hover:bg-stone-100">
+                                    {tag}
+                                  </Badge>
+                                </button>
+                              ))}
+                            </div>
+                          ) : null}
                           <div className="flex gap-1">
                             <Input
                               value={tagInput}
@@ -1100,24 +1118,6 @@ function ImageManagerContent() {
                               <Plus className="size-3.5" />
                             </Button>
                           </div>
-                          {allTags.filter((t) => !(item.tags ?? []).includes(t)).length > 0 ? (
-                            <div className="flex flex-wrap gap-1 border-t border-stone-100 pt-2">
-                              {allTags.filter((t) => !(item.tags ?? []).includes(t)).map((tag) => (
-                                <button
-                                  key={tag}
-                                  type="button"
-                                  onClick={() => {
-                                    void handleSetTags(item, [...(item.tags ?? []), tag]);
-                                    setTagEditTarget(null);
-                                  }}
-                                >
-                                  <Badge variant="outline" className="cursor-pointer rounded-md text-[10px] hover:bg-stone-100">
-                                    {tag}
-                                  </Badge>
-                                </button>
-                              ))}
-                            </div>
-                          ) : null}
                         </div>
                       </PopoverContent>
                     </Popover>

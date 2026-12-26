@@ -664,6 +664,9 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
       ),
     [conversations],
   );
+  useEffect(() => {
+    window.dispatchEvent(new Event("image-active-tasks-changed"));
+  }, [activeTaskCount]);
   const deleteConfirmTitle =
     deleteConfirm?.type === "turn"
       ? "删除本轮"
@@ -1953,6 +1956,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
             const request = submitImageTaskBatch(pendingChunk);
             submittingChunks.current.set(conversationId, request);
             await request;
+            window.dispatchEvent(new Event("image-active-tasks-changed"));
           } catch (error) {
             const message = error instanceof Error ? error.message : "任务提交失败";
             await markImagesFailed(pendingChunk.map((item) => item.client_task_id), message);
@@ -2428,6 +2432,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         const submitting = submittingChunks.current.get(conversationId);
         if (submitting) await submitting.catch(() => undefined);
         const result = await cancelImageTasks([...ids]);
+        window.dispatchEvent(new Event("image-active-tasks-changed"));
         const stopped = new Set([...result.cancelled_ids, ...result.missing_ids]);
         let count = 0;
         if (stopped.size && hydratedConversationsRef.current.has(conversationId)) {
@@ -2958,7 +2963,6 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
             imageQuality={imageQuality}
             imageModel={imageModel}
             imageModels={imageModels}
-            activeTaskCount={activeTaskCount}
             referenceImages={referenceImages}
             maskImages={maskImages}
             textareaRef={textareaRef}

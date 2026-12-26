@@ -694,6 +694,24 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     shouldStickToBottomRef.current = true;
     const btn = scrollToLatestBtnRef.current;
     if (btn) btn.style.display = "none";
+
+    if (behavior === "instant") {
+      // 长会话轮次启用了 content-visibility: auto，先瞬移跳过中间轮次，再在底部轮次完成布局后对齐一次
+      const convId = lastConversationIdRef.current;
+      element.scrollTop = element.scrollHeight;
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const current = resultsViewportRef.current;
+          if (!current || lastConversationIdRef.current !== convId) return;
+          current.scrollTop = current.scrollHeight;
+          shouldStickToBottomRef.current = true;
+          const button = scrollToLatestBtnRef.current;
+          if (button) button.style.display = "none";
+        });
+      });
+      return;
+    }
+
     element.scrollTo({
       top: element.scrollHeight,
       behavior,
@@ -2920,9 +2938,9 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
             <button
               ref={scrollToLatestBtnRef}
               type="button"
-              aria-label="滚动到最新消息"
-              title="滚动到最新消息"
-              onClick={() => scrollResultsToLatest("smooth")}
+              aria-label="回到底部"
+              title="回到底部"
+              onClick={() => scrollResultsToLatest("instant")}
               className="absolute bottom-4 left-1/2 z-20 inline-flex size-11 -translate-x-1/2 items-center justify-center rounded-full border border-stone-200 bg-white/95 text-stone-700 shadow-lg shadow-stone-200/60 backdrop-blur transition hover:-translate-y-0.5 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-400 dark:border-white/10 dark:bg-stone-800/95 dark:text-stone-100 dark:shadow-black/40 dark:hover:bg-stone-700"
               style={{ display: "none" }}
             >

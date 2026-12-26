@@ -986,6 +986,27 @@ class AccountService:
                and float(self._image_cooldown_until.get(token, 0.0)) <= now
         ]
 
+    def has_available_image_account(
+            self,
+            *,
+            excluded_tokens: set[str] | None = None,
+            plan_type: str | None = None,
+            source_type: str | None = None,
+            plan_types: set[str] | tuple[str, ...] | None = None,
+            require_file_upload: bool = False,
+    ) -> bool:
+        """判断当前是否存在立即可用（未满并发且未处于冷却期）的生图候选账号。"""
+        with self._image_slot_condition:
+            return bool(
+                self._list_available_candidate_tokens(
+                    excluded_tokens,
+                    plan_type,
+                    source_type,
+                    plan_types,
+                    require_file_upload=require_file_upload,
+                )
+            )
+
     def _acquire_next_candidate_token(
             self,
             excluded_tokens: set[str] | None = None,

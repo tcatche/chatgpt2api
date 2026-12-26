@@ -156,6 +156,21 @@ def is_image_concurrency_error(error: BaseException) -> bool:
     )
 
 
+def is_upstream_rate_limit_error(error: BaseException) -> bool:
+    """识别除账号文件上传配额上限外的上游 HTTP 429 限流错误（如 /backend-api/f/conversation 429）。"""
+    return (
+        isinstance(error, UpstreamHTTPError)
+        and error.status_code == 429
+        and not is_image_upload_limit_error(error)
+    )
+
+
+def _rate_limit_cooldown_secs(error: UpstreamHTTPError) -> float:
+    base = max(float(config.image_failure_cooldown_secs), 60.0)
+    retry_after = float(error.retry_after) if error.retry_after is not None else 0.0
+    return min(max(base, retry_after), 600.0)
+
+
 def _image_remaining_timeout_secs(backend: object) -> float:
     deadline = getattr(backend, "image_request_deadline", None)
     if deadline is not None:
@@ -1383,12 +1398,16 @@ def _generate_single_image(
     MAX_CONCURRENCY_RETRIES = 3
     # 文件上传上限触发后换号最大重试次数（零等待秒切）
     MAX_UPLOAD_LIMIT_RETRIES = 10
+    # 上游 /f/conversation 等常规 429 触发后换号最大重试次数（加冷却后立即切号）
+    MAX_RATE_LIMIT_RETRIES = 3
 
     text_reply_retry_count = 0
     tls_retry_count = 0
     conn_timeout_retry_count = 0
     concurrency_retry_count = 0
     upload_limit_retry_count = 0
+    rate_limit_retry_count = 0
+    rate_limited_tokens: set[str] = set()
     account_email = ""
     # 拿到账号槽位后才起表，排队等待时间不计入轮询超时
     request_deadline: float | None = None
@@ -1606,9 +1625,14 @@ def _generate_single_image(
                     account_email=account_email,
                     conversation_id="",
                 ) from exc
-            cooldown_secs = float(config.image_failure_cooldown_secs) if (
-                isinstance(exc, ImageStreamHardTimeoutError) or is_image_concurrency_error(exc)
-            ) else 0.0
+            is_concurrency = is_image_concurrency_error(exc)
+            is_rate_limit = (not is_concurrency) and is_upstream_rate_limit_error(exc)
+            if is_rate_limit and isinstance(exc, UpstreamHTTPError):
+                cooldown_secs = _rate_limit_cooldown_secs(exc)
+            elif isinstance(exc, ImageStreamHardTimeoutError) or is_concurrency:
+                cooldown_secs = float(config.image_failure_cooldown_secs)
+            else:
+                cooldown_secs = 0.0
             account_service.mark_image_result(token, False, cooldown_secs=cooldown_secs)
             last_error = str(exc)
             logger.warning({
@@ -1627,7 +1651,42 @@ def _generate_single_image(
                     account_email=account_email,
                     conversation_id="",
                 ) from exc
-            if not emitted_for_token and is_image_concurrency_error(exc):
+            if is_rate_limit:
+                rate_limited_tokens.add(token)
+                rate_limit_retry_count += 1
+                has_other_account = account_service.has_available_image_account(
+                    excluded_tokens=rate_limited_tokens,
+                    plan_type=plan_type,
+                    source_type="codex" if codex_model else None,
+                    plan_types=("plus", "team", "pro") if codex_model and not plan_type else None,
+                    require_file_upload=has_images,
+                )
+                if (
+                    not emitted_for_token
+                    and rate_limit_retry_count <= MAX_RATE_LIMIT_RETRIES
+                    and request_deadline > time.monotonic()
+                    and has_other_account
+                ):
+                    logger.warning({
+                        "event": "image_stream_rate_limit_switch",
+                        "request_token": token,
+                        "account_email": account_email,
+                        "cooldown_secs": cooldown_secs,
+                        "retry_count": rate_limit_retry_count,
+                        "index": index,
+                        "error": last_error[:300],
+                    })
+                    continue
+                detected_code = image_error_code(last_error)
+                raise ImageGenerationError(
+                    image_stream_error_message(last_error),
+                    status_code=429,
+                    error_type="rate_limit_error",
+                    code="insufficient_quota" if detected_code == "quota_exhausted" else "rate_limit_exceeded",
+                    account_email=account_email,
+                    conversation_id="",
+                ) from exc
+            if not emitted_for_token and is_concurrency:
                 concurrency_retry_count += 1
                 if concurrency_retry_count <= MAX_CONCURRENCY_RETRIES and request_deadline > time.monotonic():
                     wait_secs = min(float(config.image_failure_cooldown_secs), 10.0)

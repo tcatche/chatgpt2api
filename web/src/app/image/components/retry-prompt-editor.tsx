@@ -8,7 +8,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import type { ReplacementResult, ReplacementRule } from "../prompt-replace.worker";
+import { applyReplacementRules, type ReplacementResult, type ReplacementRule } from "../prompt-replace";
+import type { WorkerMessage } from "../prompt-replace.worker";
 
 export type ReplaceScope = "failed" | "success" | "favorite" | "all";
 export type RetrySource = {
@@ -43,6 +44,41 @@ const SCOPES: Array<{ key: ReplaceScope; label: string }> = [
 
 const emptyRule = { find: "", replacement: "", regex: false };
 const pageSize = 8;
+const LAST_RULES_STORAGE_KEY = "chatgpt2api:replace_prompt_last_rules";
+
+function loadLastRules(): ReplacementRule[] {
+  if (typeof window === "undefined") return [emptyRule];
+  try {
+    const raw = window.localStorage.getItem(LAST_RULES_STORAGE_KEY);
+    if (!raw) return [emptyRule];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [emptyRule];
+    const valid = parsed
+      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+      .map((item) => ({
+        find: typeof item.find === "string" ? item.find : "",
+        replacement: typeof item.replacement === "string" ? item.replacement : "",
+        regex: item.regex === true,
+      }))
+      .filter((item) => item.find.length > 0);
+    return valid.length > 0 ? valid : [emptyRule];
+  } catch {
+    return [emptyRule];
+  }
+}
+
+function saveLastRules(rules: ReplacementRule[]) {
+  if (typeof window === "undefined") return;
+  const valid = rules
+    .filter((rule) => rule.find.length > 0)
+    .map(({ find, replacement, regex }) => ({ find, replacement, regex }));
+  if (valid.length === 0) return;
+  try {
+    window.localStorage.setItem(LAST_RULES_STORAGE_KEY, JSON.stringify(valid));
+  } catch {
+    // 忽略存储空间满或无权限等异常，不影响正常提交
+  }
+}
 
 function PromptComparison({ original, prompt }: EditedRetry) {
   let start = 0;
@@ -73,7 +109,7 @@ export function RetryPromptEditor({ sourcesByScope, submitting, onCancel, onRetr
     () => SCOPES.find((item) => sourcesByScope[item.key].length > 0)?.key ?? "failed",
   );
   const [overwritePref, setOverwritePref] = useState(true);
-  const [rules, setRules] = useState<ReplacementRule[]>([emptyRule]);
+  const [rules, setRules] = useState<ReplacementRule[]>(loadLastRules);
   const [result, setResult] = useState<ReplacementResult | null>(null);
   const [excluded, setExcluded] = useState(new Set<string>());
   const [page, setPage] = useState(0);
@@ -82,6 +118,7 @@ export function RetryPromptEditor({ sourcesByScope, submitting, onCancel, onRetr
   const canChooseOverwrite = scope === "failed";
   const effectiveOverwrite = canChooseOverwrite && overwritePref;
   const incomplete = rules.some((rule) => !rule.find);
+  const hasRuleContent = rules.length > 1 || Boolean(rules[0]?.find || rules[0]?.replacement || rules[0]?.regex);
 
   function changeScope(next: ReplaceScope) {
     if (next === scope) return;
@@ -103,28 +140,66 @@ export function RetryPromptEditor({ sourcesByScope, submitting, onCancel, onRetr
 
   useEffect(() => {
     if (incomplete || !sources.length) return;
+    const prompts = sources.map((item) => item.original);
+    const usesRegex = rules.some((rule) => rule.regex);
+
+    if (!usesRegex) {
+      // 纯文本 replaceAll 不会回溯卡死，直接在主线程计算，彻底避开 Worker 分片加载和握手竞态
+      const timer = window.setTimeout(() => {
+        setResult(applyReplacementRules(prompts, rules));
+      }, 120);
+      return () => window.clearTimeout(timer);
+    }
+
+    // 正则语法错误提前在主线程即时反馈，无需起 Worker
+    for (const [index, rule] of rules.entries()) {
+      if (!rule.regex) continue;
+      try {
+        new RegExp(rule.find, "gu");
+      } catch {
+        const timer = window.setTimeout(() => {
+          setResult({ prompts: [], error: `规则 ${index + 1} 的正则表达式无效` });
+        }, 120);
+        return () => window.clearTimeout(timer);
+      }
+    }
+
     let worker: Worker | undefined;
-    let timeout: number | undefined;
+    let loadTimeout: number | undefined;
+    let runTimeout: number | undefined;
+    let settled = false;
     const finish = (data: ReplacementResult) => {
-      window.clearTimeout(timeout);
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(loadTimeout);
+      window.clearTimeout(runTimeout);
       worker?.terminate();
       setResult(data);
     };
     const timer = window.setTimeout(() => {
-      const failed = () => finish({ prompts: [], error: "无法载入预览，请刷新后重试" });
+      const failed = () => finish({ prompts: [], error: "无法载入正则预览，请刷新页面后重试" });
       try {
         worker = new Worker(new URL("../prompt-replace.worker.ts", import.meta.url));
-        worker.onmessage = ({ data }: MessageEvent<ReplacementResult>) => finish(data);
+        worker.onmessage = ({ data }: MessageEvent<WorkerMessage>) => {
+          if ("ready" in data && data.ready) {
+            window.clearTimeout(loadTimeout);
+            runTimeout = window.setTimeout(() => finish({ prompts: [], error: "预览超时，请简化替换规则" }), 5000);
+            worker?.postMessage({ rules, prompts });
+            return;
+          }
+          finish(data as ReplacementResult);
+        };
         worker.onerror = failed;
-        timeout = window.setTimeout(() => finish({ prompts: [], error: "预览超时，请简化替换规则" }), 5000);
-        worker.postMessage({ rules, prompts: sources.map((item) => item.original) });
+        loadTimeout = window.setTimeout(failed, 8000);
       } catch {
         failed();
       }
     }, 200);
     return () => {
+      settled = true;
       window.clearTimeout(timer);
-      window.clearTimeout(timeout);
+      window.clearTimeout(loadTimeout);
+      window.clearTimeout(runTimeout);
       worker?.terminate();
     };
   }, [rules, sources, incomplete]);
@@ -241,9 +316,22 @@ export function RetryPromptEditor({ sourcesByScope, submitting, onCancel, onRetr
               </div>
             </div>
           ))}
-          <Button size="sm" type="button" variant="ghost" onClick={() => changeRules([...rules, emptyRule])}>
-            <Plus />添加替换规则
-          </Button>
+          <div className="flex items-center justify-between gap-2">
+            <Button size="sm" type="button" variant="ghost" onClick={() => changeRules([...rules, emptyRule])}>
+              <Plus />添加替换规则
+            </Button>
+            {hasRuleContent && (
+              <Button
+                size="sm"
+                type="button"
+                variant="ghost"
+                className="text-stone-500 hover:text-stone-900 dark:hover:text-stone-100"
+                onClick={() => changeRules([emptyRule])}
+              >
+                清空规则
+              </Button>
+            )}
+          </div>
         </fieldset>
         <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs">
           <span role="status" className={result?.error ? "text-rose-600" : "font-medium"}>
@@ -301,7 +389,13 @@ export function RetryPromptEditor({ sourcesByScope, submitting, onCancel, onRetr
         </p>
         <DialogFooter className="flex-row justify-between">
           <Button variant="outline" disabled={submitting} onClick={onCancel}>取消</Button>
-          <Button disabled={!count || submitting} onClick={() => void onRetry(selected)}>
+          <Button
+            disabled={!count || submitting}
+            onClick={() => {
+              saveLastRules(rules);
+              void onRetry(selected);
+            }}
+          >
             {submitting && <LoaderCircle className="animate-spin" />}
             {scope === "failed" ? `确认重试 ${count} 张` : `确认生成 ${count} 张`}
           </Button>

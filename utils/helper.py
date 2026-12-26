@@ -198,14 +198,78 @@ class UpstreamHTTPError(RuntimeError):
         super().__init__(f"{context} failed: status={status_code}, body={body_str}")
 
 
+_ERROR_STREAM_MAX_BYTES = 65536
+_ERROR_STREAM_READ_TIMEOUT_SECS = 5.0
+
+
+def _read_stream_error_text(response: requests.Response, stream_queue: queue.Queue) -> str:
+    """在 curl_cffi stream=True 模式下有限度读取非 2xx 错误体并释放底层流。"""
+    chunks: list[bytes] = []
+    total = 0
+    deadline = time.monotonic() + _ERROR_STREAM_READ_TIMEOUT_SECS
+    stream_ended = False
+    try:
+        while total < _ERROR_STREAM_MAX_BYTES:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                chunk = stream_queue.get(timeout=remaining)
+            except queue.Empty:
+                break
+            if chunk is STREAM_END or isinstance(chunk, RequestException):
+                stream_ended = True
+                break
+            data = chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8", "replace")
+            remain_bytes = _ERROR_STREAM_MAX_BYTES - total
+            chunks.append(data[:remain_bytes])
+            total += min(len(data), remain_bytes)
+    finally:
+        if stream_ended:
+            close_fn = getattr(response, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+        else:
+            quit_now = getattr(response, "quit_now", None)
+            if quit_now is not None:
+                try:
+                    quit_now.set()
+                except Exception:
+                    pass
+            stream_task = getattr(response, "stream_task", None)
+            if stream_task is not None and hasattr(stream_task, "done") and stream_task.done():
+                close_fn = getattr(response, "close", None)
+                if callable(close_fn):
+                    try:
+                        close_fn()
+                    except Exception:
+                        pass
+            else:
+                _detach_stream_response(response)
+    return b"".join(chunks).decode("utf-8", "replace")
+
+
 def ensure_ok(response: requests.Response, context: str) -> None:
     if 200 <= response.status_code < 300:
         return
-    body: Any = response.text
-    try:
-        body = response.json()
-    except Exception:
-        pass
+    stream_queue = getattr(response, "queue", None)
+    if isinstance(stream_queue, queue.Queue) and not getattr(response, "content", b""):
+        raw_text = _read_stream_error_text(response, stream_queue)
+        body: Any = raw_text
+        if raw_text:
+            try:
+                body = json.loads(raw_text)
+            except Exception:
+                pass
+    else:
+        body = response.text
+        try:
+            body = response.json()
+        except Exception:
+            pass
     retry_after_header = response.headers.get("Retry-After") if hasattr(response, "headers") else None
     retry_after: int | None = None
     if retry_after_header is not None:

@@ -3,12 +3,15 @@ from __future__ import annotations
 import base64
 import io
 import os
+import queue
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from curl_cffi.requests.models import STREAM_END
 
 from fastapi.responses import StreamingResponse
 from fastapi.routing import APIRoute
@@ -36,8 +39,9 @@ from services.protocol.conversation import (
     ImagePollTimeoutError,
     _generate_single_image,
     is_image_concurrency_error,
+    is_upstream_rate_limit_error,
 )
-from utils.helper import UpstreamHTTPError
+from utils.helper import UpstreamHTTPError, ensure_ok
 
 
 def _sample_data_url(color: tuple[int, int, int] = (40, 120, 220)) -> str:
@@ -553,6 +557,139 @@ class UploadLimitAndReuseTests(unittest.TestCase):
                 resp_txt = client.get("/index.txt", headers={"Accept-Encoding": "gzip"})
                 self.assertEqual(resp_txt.status_code, 200)
                 self.assertEqual(resp_txt.headers.get("cache-control"), "no-cache")
+
+    def test_ensure_ok_reads_stream_error_body_and_closes_handle(self):
+        class _FakeStreamResponse:
+            def __init__(self, status_code: int, chunks: list[object], headers: dict[str, str] | None = None):
+                self.status_code = status_code
+                self.content = b""
+                self.text = ""
+                self.headers = headers or {}
+                self.queue: queue.Queue = queue.Queue()
+                for item in chunks:
+                    self.queue.put(item)
+                self.closed = False
+                self.quit_now = threading.Event()
+                self._stream_closed = False
+
+            def json(self):
+                raise ValueError("empty content in stream mode")
+
+            def close(self):
+                self.closed = True
+                self._stream_closed = True
+
+        # JSON 错误体：从流队列还原 JSON 并自动关闭流
+        resp_json = _FakeStreamResponse(
+            429,
+            [b'{"detail":{"code":"rate_limit_reached",', b'"message":"Too many requests"}}', STREAM_END],
+            headers={"Retry-After": "45"},
+        )
+        with self.assertRaises(UpstreamHTTPError) as ctx_json:
+            ensure_ok(resp_json, "/backend-api/f/conversation")
+        self.assertTrue(resp_json.closed)
+        self.assertEqual(ctx_json.exception.status_code, 429)
+        self.assertEqual(ctx_json.exception.retry_after, 45)
+        self.assertEqual(ctx_json.exception.body["detail"]["code"], "rate_limit_reached")
+        self.assertIn("rate_limit_reached", str(ctx_json.exception))
+
+        # 纯文本错误体 + 超过 64KB 上限截断并设置 quit_now
+        resp_big = _FakeStreamResponse(429, [b"A" * 40000, b"B" * 40000, STREAM_END])
+        with self.assertRaises(UpstreamHTTPError) as ctx_big:
+            ensure_ok(resp_big, "/backend-api/f/conversation")
+        self.assertEqual(len(ctx_big.exception.body), 65536)
+        self.assertTrue(resp_big.quit_now.is_set())
+
+    def test_conversation_429_cools_down_and_switches_past_sticky_cached_account(self):
+        img = _sample_data_url((180, 60, 40))
+        img_hash = image_cache_hash(img)
+        storage = _MemoryStorage([
+            {"access_token": "tok_bad", "user_id": "u_bad", "email": "bad@example.com", "status": "正常", "quota": 50},
+            {"access_token": "tok_ok", "user_id": "u_ok", "email": "ok@example.com", "status": "正常", "quota": 3},
+        ])
+        svc = AccountService(storage)
+        # 模拟 tok_bad 既有最高 quota 又缓存了该参考图（强粘性场景）
+        _set_cached_image_upload("uid:u_bad", img_hash, {"file_id": "file_cached_bad"})
+        tried_tokens: list[str] = []
+
+        def fake_fetch_remote(token: str, *_args, **_kwargs):
+            return svc.get_account(token)
+
+        def fake_stream(backend, _req, index, total):
+            tried_tokens.append(backend.access_token)
+            if backend.access_token == "tok_bad":
+                raise UpstreamHTTPError(
+                    "/backend-api/f/conversation",
+                    429,
+                    {"detail": {"code": "rate_limit_reached", "message": "Model limit reached"}},
+                    retry_after=90,
+                )
+            yield ImageOutput(
+                kind="result",
+                model="gpt-image-2",
+                index=index,
+                total=total,
+                data=[{"url": "/images/ok.webp"}],
+                conversation_id="conv_ok",
+            )
+
+        req = ConversationRequest(prompt="test", model="gpt-image-2", n=1, images=[img])
+        with mock.patch.object(svc, "fetch_remote_info", side_effect=fake_fetch_remote), \
+             mock.patch("services.protocol.conversation.account_service", svc), \
+             mock.patch("services.protocol.conversation.OpenAIBackendAPI", side_effect=lambda access_token="": mock.Mock(access_token=access_token)), \
+             mock.patch("services.protocol.conversation.stream_image_outputs", side_effect=fake_stream):
+            outputs = _generate_single_image(req, 1, 1)
+
+        self.assertEqual(tried_tokens, ["tok_bad", "tok_ok"])
+        self.assertEqual(len(outputs), 1)
+        self.assertEqual(outputs[0].kind, "result")
+        # tok_bad 已进入冷却，下次请求不会再被 preferred/max(quota) 粘住
+        self.assertGreater(svc._image_cooldown_until.get("tok_bad", 0.0), time.monotonic())
+        self.assertTrue(svc.has_available_image_account(require_file_upload=True))
+        picked_next = svc._acquire_next_candidate_token(
+            require_file_upload=True,
+            preferred_account_keys={"uid:u_bad"},
+        )
+        self.assertEqual(picked_next, "tok_ok")
+        svc.release_image_slot(picked_next)
+
+    def test_conversation_429_all_accounts_limited_fails_fast_with_real_body(self):
+        storage = _MemoryStorage([
+            {"access_token": "tok_only", "user_id": "u_only", "email": "only@example.com", "status": "正常", "quota": 5},
+        ])
+        svc = AccountService(storage)
+        calls = 0
+
+        def fake_fetch_remote(token: str, *_args, **_kwargs):
+            return svc.get_account(token)
+
+        def fake_stream(_backend, _req, _index, _total):
+            nonlocal calls
+            calls += 1
+            raise UpstreamHTTPError(
+                "/backend-api/f/conversation",
+                429,
+                {"detail": {"code": "usage_limit_reached", "message": "You have reached your limit"}},
+            )
+            yield  # pragma: no cover
+
+        req = ConversationRequest(prompt="test", model="gpt-image-2", n=1)
+        with mock.patch.object(svc, "fetch_remote_info", side_effect=fake_fetch_remote), \
+             mock.patch("services.protocol.conversation.account_service", svc), \
+             mock.patch("services.protocol.conversation.OpenAIBackendAPI", side_effect=lambda access_token="": mock.Mock(access_token=access_token)), \
+             mock.patch("services.protocol.conversation.stream_image_outputs", side_effect=fake_stream):
+            started = time.monotonic()
+            with self.assertRaises(ImageGenerationError) as ctx:
+                _generate_single_image(req, 1, 1)
+            elapsed = time.monotonic() - started
+
+        # 单号池无其他可用号时立即失败（不死等超时），并完整保留真实 429 错误体
+        self.assertEqual(calls, 1)
+        self.assertLess(elapsed, 3.0)
+        self.assertEqual(ctx.exception.status_code, 429)
+        self.assertEqual(ctx.exception.code, "rate_limit_exceeded")
+        self.assertIn("usage_limit_reached", str(ctx.exception))
+        self.assertTrue(is_upstream_rate_limit_error(ctx.exception.__cause__))
 
 
 if __name__ == "__main__":

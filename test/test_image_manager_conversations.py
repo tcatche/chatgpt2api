@@ -109,16 +109,37 @@ class ImageConversationRefTests(unittest.TestCase):
                 db = ImageSQLiteStore(Path(tmp) / "images.db") if sqlite else None
                 service = ImageConversationService(Path(tmp) / "history.json", sqlite_store=db)
                 original = conversation("c1", "生成", "2026-10-13T01:00:00Z", ["a.png"])
+                original["turns"][0]["prompt"] = "日光窗纱人像"
+                original["turns"][0]["referenceImages"] = [
+                    {"name": "ref-base.png", "url": "/images/" + uploaded},
+                    {"name": "removed.png", "url": "/images/inputs/removed.png", "removed": True},
+                    {"name": "inline.png", "url": "data:image/png;base64,AAAA"},
+                ]
                 edit = conversation("c2", "编辑", "2026-10-13T02:00:00Z", [])
                 turn = edit["turns"][0]
+                turn["prompt"] = "黑莲夜栖变体"
                 turn["referenceImages"] = [{"url": "/images/" + path} for path in (rel, uploaded)]
                 turn["maskImages"] = [{"url": "/images/mask.png"}]
                 turn["images"] = [{"id": "err", "status": "error", "error": "no available image quota"}]
-                service.save_conversations(OWNER, [original, edit])
+                deleted_prompt_conv = conversation("c3", "删提示词", "2026-10-13T03:00:00Z", ["b.png"])
+                deleted_prompt_conv["turns"][0]["prompt"] = "不应展示的已删提示词"
+                deleted_prompt_conv["turns"][0]["promptDeleted"] = True
+                service.save_conversations(OWNER, [original, edit, deleted_prompt_conv])
                 service.save_conversations({"id": "other"}, [conversation("private", "私有", "", ["a.png"])])
-                sources = service.image_sources(OWNER, rel)
+                sources = service.image_sources(OWNER, rel, base_url="https://demo.test")
                 self.assertEqual([(r["turn_id"], r["kind"], r["image_id"]) for r in sources],
                                  [("c1-turn", "result", "c1-img-0"), ("c2-turn", "reference", "0")])
+                self.assertEqual(sources[0]["prompt"], "日光窗纱人像")
+                self.assertEqual(sources[0]["reference_images"], [{
+                    "name": "ref-base.png",
+                    "url": f"https://demo.test/images/{uploaded}",
+                    "thumbnail_url": f"https://demo.test/image-thumbnails/{uploaded}",
+                }])
+                self.assertEqual(sources[1]["prompt"], "黑莲夜栖变体")
+                self.assertEqual(len(sources[1]["reference_images"]), 2)
+                deleted_sources = service.image_sources(OWNER, "2026/10/13/b.png")
+                self.assertEqual(len(deleted_sources), 1)
+                self.assertEqual(deleted_sources[0]["prompt"], "")
                 self.assertEqual(service.image_sources(OWNER, "2026/10/14/a.png"), [])
                 self.assertEqual(service.image_sources(OWNER, "mask.png"), [])
                 self.assertEqual(service.image_sources({"id": "other"}, uploaded), [])

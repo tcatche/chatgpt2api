@@ -793,6 +793,42 @@ class ConfigStore:
             self._save({**self.data, "image_tag_rules": validated})
             return copy.deepcopy(validated)
 
+    def rename_image_tag_in_rules(self, old_tag: str, new_tag: str) -> int:
+        with self._lock:
+            old_name = str(old_tag or "").strip()
+            new_name = str(new_tag or "").strip()
+            if not old_name or not new_name or old_name == new_name:
+                return 0
+            validate_tag_name(new_name)
+            current = _normalize_image_tag_rules(self.data.get("image_tag_rules"), strict=False)
+            updated = 0
+            deduped: list[dict[str, object]] = []
+            index_by_pair: dict[tuple[str, str], int] = {}
+            for rule in current:
+                tag = str(rule.get("tag") or "").strip()
+                pattern = str(rule.get("pattern") or "").strip()
+                enabled = bool(rule.get("enabled", True))
+                if tag == old_name:
+                    tag = new_name
+                    updated += 1
+                pair = (tag, pattern)
+                if pair in index_by_pair:
+                    existing = deduped[index_by_pair[pair]]
+                    existing["enabled"] = bool(existing.get("enabled", True)) or enabled
+                    continue
+                index_by_pair[pair] = len(deduped)
+                deduped.append({
+                    "id": str(rule.get("id") or ""),
+                    "tag": tag,
+                    "pattern": pattern,
+                    "enabled": enabled,
+                })
+            if updated == 0:
+                return 0
+            validated = _normalize_image_tag_rules(deduped, strict=True)
+            self._save({**self.data, "image_tag_rules": validated})
+            return updated
+
     def update(self, data: dict[str, object]) -> dict[str, object]:
         with self._lock:
             incoming = dict(data or {})

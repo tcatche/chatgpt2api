@@ -274,6 +274,12 @@ export type BackupDetail = {
   }>;
 };
 
+export type ImageSourceReference = {
+  name?: string;
+  url: string;
+  thumbnail_url?: string;
+};
+
 export type ImageSource = {
   conversation_id: string;
   title: string;
@@ -281,6 +287,10 @@ export type ImageSource = {
   turn_number: number;
   kind: "result" | "reference";
   image_id: string;
+  prompt?: string;
+  reference_images?: ImageSourceReference[];
+  model?: string;
+  created_at?: string;
 };
 
 export function fetchImageSources(path: string) {
@@ -802,8 +812,21 @@ export async function downloadSingleImage(path: string) {
   URL.revokeObjectURL(url);
 }
 
+export type ImageTagCount = {
+  tag: string;
+  count: number;
+};
+
+export type ImageTagRenameResponse = {
+  ok: boolean;
+  old_tag: string;
+  new_tag: string;
+  updated_images: number;
+  updated_rules: number;
+};
+
 export async function fetchImageTags() {
-  return httpRequest<{ tags: string[] }>("/api/images/tags");
+  return httpRequest<{ tags: string[]; items?: ImageTagCount[] }>("/api/images/tags");
 }
 
 export async function setImageTags(path: string, tags: string[]) {
@@ -813,9 +836,17 @@ export async function setImageTags(path: string, tags: string[]) {
   });
 }
 
+export async function renameImageTag(oldTag: string, newTag: string) {
+  return httpRequest<ImageTagRenameResponse>("/api/images/tags/rename", {
+    method: "POST",
+    body: { old_tag: oldTag, new_tag: newTag },
+  });
+}
+
 export async function deleteImageTag(tag: string) {
-  return httpRequest<{ ok: boolean; removed_from: number }>(`/api/images/tags/${encodeURIComponent(tag)}`, {
-    method: "DELETE",
+  return httpRequest<{ ok: boolean; removed_from: number }>("/api/images/tags/delete", {
+    method: "POST",
+    body: { tag },
   });
 }
 

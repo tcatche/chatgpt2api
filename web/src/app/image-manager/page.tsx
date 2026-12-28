@@ -1,12 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Brush, CalendarDays, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Copy, Download, Ellipsis, HardDrive, LoaderCircle, MessagesSquare, Minimize2, Plus, RefreshCw, Route, SlidersHorizontal, Star, Tag, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AlertCircle, Brush, CalendarDays, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Copy, Download, Ellipsis, HardDrive, Images, LoaderCircle, MessagesSquare, Minimize2, Plus, RefreshCw, Route, SearchX, SlidersHorizontal, Star, Tag, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { ConversationFilter, UNLINKED_CONVERSATION_ID, conversationDisplayLabel } from "@/app/image-manager/components/conversation-filter";
-import { TagRulesDialog } from "@/app/image-manager/components/tag-rules-dialog";
+import { ImageSourcesDialog } from "@/app/image-manager/components/image-sources-dialog";
+import { TagFilter } from "@/app/image-manager/components/tag-filter";
+import { TagManagerDialog } from "@/app/image-manager/components/tag-manager-dialog";
 import { DateRangeFilter } from "@/components/date-range-filter";
 import { ImageLightbox } from "@/components/image-lightbox";
 import { Badge } from "@/components/ui/badge";
@@ -18,11 +20,10 @@ import { Dialog, DialogClose, DialogTrigger, DialogContent, DialogFooter, Dialog
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { compressAllImages, deleteImageTag, deleteManagedImages, deleteToTarget, downloadImages, downloadSingleImage, fetchImageSources, fetchImageStorage, fetchImageTags, fetchManagedImages, setImageFavorite, setImageTags, type ImageSource, type ImageStorageStats, type ManagedImage, type ManagedImageConversation } from "@/lib/api";
+import { compressAllImages, deleteManagedImages, deleteToTarget, downloadImages, downloadSingleImage, fetchImageSources, fetchImageStorage, fetchImageTags, fetchManagedImages, setImageFavorite, setImageTags, type ImageSource, type ImageStorageStats, type ImageTagCount, type ManagedImage, type ManagedImageConversation } from "@/lib/api";
 import { useAuthGuard } from "@/lib/use-auth-guard";
 import { cn } from "@/lib/utils";
 
-const LONG_PRESS_MS = 800;
 const chip = "relative inline-flex h-9 shrink-0 select-none items-center gap-1.5 overflow-hidden rounded-full bg-surface-sunken/70 px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-sunken aria-pressed:bg-foreground aria-pressed:text-canvas";
 const danger = "text-status-danger-fg hover:bg-status-danger-fg/10 hover:text-status-danger-fg";
 const reveal = "transition-opacity md:[@media(hover:hover)_and_(pointer:fine)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100";
@@ -82,6 +83,13 @@ function downloadUrlList(urls: string[], prefix: string) {
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
   toast.success(`已导出 ${unique.length} 条图片地址`);
+}
+
+function normalizeTagCounts(data: { tags: string[]; items?: ImageTagCount[] }): ImageTagCount[] {
+  if (Array.isArray(data.items)) {
+    return data.items;
+  }
+  return (data.tags ?? []).map((tag) => ({ tag, count: 0 }));
 }
 
 function formatSize(size: number) {
@@ -152,10 +160,12 @@ function ImageManagerContent() {
   const requestSeqRef = useRef(0);
   const filterEpoch = useRef(0);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [deleteStartDate, setDeleteStartDate] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<ManagedImage | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
-  const [allTags, setAllTags] = useState<string[]>([]);
+  const [tagCounts, setTagCounts] = useState<ImageTagCount[]>([]);
+  const allTags = useMemo(() => tagCounts.map((item) => item.tag), [tagCounts]);
   const [storage, setStorage] = useState<ImageStorageStats | null>(null);
   const [storageLoading, setStorageLoading] = useState(false);
   const [compressResult, setCompressResult] = useState<string>("");
@@ -260,6 +270,7 @@ function ImageManagerContent() {
     const reqId = ++requestSeqRef.current;
     const requestedPage = targetPage ?? page;
     setIsLoading(true);
+    setLoadError("");
     try {
       const [data, tagsData] = await Promise.all([
         fetchManagedImages({
@@ -282,13 +293,15 @@ function ImageManagerContent() {
       setPageCount(Math.max(1, data.page_count ?? 1));
       const validPage = Math.max(1, Math.min(data.page || requestedPage, data.page_count || 1));
       if (validPage !== requestedPage) setPage(validPage);
-      setAllTags(tagsData.tags);
+      setTagCounts(normalizeTagCounts(tagsData));
       setConversations(data.conversations ?? []);
       setUnlinkedCount(data.unlinked_count ?? 0);
       setUnlinkedTotal(data.unlinked_total ?? 0);
     } catch (error) {
       if (reqId === requestSeqRef.current) {
-        toast.error(error instanceof Error ? error.message : "加载图片失败");
+        const message = error instanceof Error && error.message ? error.message : "加载图片失败";
+        setLoadError(message);
+        toast.error(message);
       }
     } finally {
       if (reqId === requestSeqRef.current) {
@@ -407,7 +420,7 @@ function ImageManagerContent() {
       const result = await setImageTags(item.rel, tags);
       setItems((prev) => prev.map((i) => i.rel === item.rel ? { ...i, tags: result.tags } : i));
       const tagsData = await fetchImageTags();
-      setAllTags(tagsData.tags);
+      setTagCounts(normalizeTagCounts(tagsData));
     } catch (error) {
       setItems((prev) => prev.map((i) => i.rel === item.rel ? { ...i, tags: previousTags } : i));
       toast.error(error instanceof Error ? error.message : "设置标签失败");
@@ -452,53 +465,45 @@ function ImageManagerContent() {
       const result = await setImageFavorite(item.url, nextFavorite);
       setItems((prev) => prev.map((i) => i.rel === item.rel ? { ...i, tags: result.tags } : i));
       const tagsData = await fetchImageTags();
-      setAllTags(tagsData.tags);
+      setTagCounts(normalizeTagCounts(tagsData));
     } catch (error) {
       setItems((prev) => prev.map((i) => i.rel === item.rel ? { ...i, tags: previousTags } : i));
       toast.error(error instanceof Error ? error.message : "收藏操作失败");
     }
   };
 
-  const [pressingTag, setPressingTag] = useState<string | null>(null);
-  const pressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [tagDeleteTarget, setTagDeleteTarget] = useState<string | null>(null);
+  const handleTagRenamed = useCallback((oldTag: string, newTag: string) => {
+    setItems((prev) => prev.map((item) => {
+      const current = item.tags ?? [];
+      if (!current.includes(oldTag)) return item;
+      return { ...item, tags: Array.from(new Set(current.map((t) => (t === oldTag ? newTag : t)))) };
+    }));
+    setTagCounts((prev) => {
+      const hasTarget = prev.some((item) => item.tag === newTag);
+      if (hasTarget) return prev.filter((item) => item.tag !== oldTag);
+      return prev.map((item) => (item.tag === oldTag ? { ...item, tag: newTag } : item));
+    });
+    const hadSelected = selectedTags.includes(oldTag);
+    if (hadSelected) {
+      setSelectedTags((prev) => Array.from(new Set(prev.map((t) => (t === oldTag ? newTag : t)))));
+    } else {
+      void loadImagesRef.current();
+    }
+  }, [selectedTags]);
 
-  const handleDeleteTag = async (tag: string) => {
-    if (tag === FAVORITE_TAG) return;
-    try {
-      const result = await deleteImageTag(tag);
-      setAllTags((prev) => prev.filter((t) => t !== tag));
+  const handleTagDeleted = useCallback((tag: string) => {
+    setItems((prev) => prev.map((item) => ({
+      ...item,
+      tags: (item.tags ?? []).filter((t) => t !== tag),
+    })));
+    setTagCounts((prev) => prev.filter((item) => item.tag !== tag));
+    const hadSelected = selectedTags.includes(tag);
+    if (hadSelected) {
       setSelectedTags((prev) => prev.filter((t) => t !== tag));
-      setItems((prev) => prev.map((item) => ({
-        ...item,
-        tags: (item.tags ?? []).filter((t) => t !== tag),
-      })));
-      toast.success(`标签"${tag}"已删除，影响 ${result.removed_from} 张图片`);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "删除标签失败");
+    } else {
+      void loadImagesRef.current();
     }
-  };
-
-  const startTagPress = useCallback((tag: string) => {
-    if (pressTimerRef.current) clearTimeout(pressTimerRef.current);
-    setPressingTag(tag);
-    pressTimerRef.current = setTimeout(() => {
-      setPressingTag(null);
-      setTagDeleteTarget(tag);
-    }, LONG_PRESS_MS);
-  }, []);
-
-  const stopTagPress = useCallback(() => {
-    setPressingTag(null);
-    if (pressTimerRef.current) {
-      clearTimeout(pressTimerRef.current);
-      pressTimerRef.current = null;
-    }
-  }, []);
-
-  useEffect(() => () => {
-    if (pressTimerRef.current) clearTimeout(pressTimerRef.current);
-  }, []);
+  }, [selectedTags]);
 
   const clearFilters = () => {
     setKind("");
@@ -572,6 +577,8 @@ function ImageManagerContent() {
     // 即使切回原筛选，也不能接收上一次全选、列表或删除回滚的结果。
     filterEpoch.current += 1;
     requestSeqRef.current += 1;
+    setIsLoading(true);
+    setLoadError("");
     setIsSelectingAll(false);
     setSelectedPaths([]);
     setItems([]);
@@ -596,7 +603,11 @@ function ImageManagerContent() {
   useBottomRegionMode(selectedPaths.length > 0 ? "selection" : null);
   const bottomMode = useBottomRegion();
   const [storageOpen, setStorageOpen] = useState(false);
-  const [tagRulesOpen, setTagRulesOpen] = useState(false);
+  const [tagManagerOpen, setTagManagerOpen] = useState(false);
+  const selectedCustomTags = useMemo(
+    () => selectedTags.filter((tag) => tag && tag !== FAVORITE_TAG),
+    [selectedTags],
+  );
   const [busy, setBusy] = useState<"compress" | "clean" | null>(null);
   const locked = isSelectingAll || isDeleting || busy !== null;
   const filters = Number(Boolean(startDate || endDate)) + Number(Boolean(selectedConversationId)) + selectedTags.length + Number(Boolean(kind));
@@ -616,19 +627,21 @@ function ImageManagerContent() {
     </Button>
   );
   const refresh = () => { void loadImages(); void loadStorage(); };
+  const initialStatsLoading = isLoading && unfilteredTotalCount === 0 && totalCount === 0;
+  const skeletonAspect = thumbnailRatio === "auto" ? DEFAULT_THUMBNAIL_RATIO : thumbnailRatio;
   const header = useWorkspaceHeaderSlot(
     <>
       <span className="shrink-0 text-base font-semibold">图库</span>
       <span className="mr-auto truncate text-xs text-muted-foreground tabular-nums" title={`${totalCount} 张，共 ${unfilteredTotalCount} 张`}>
-        {totalCount} 张{filters > 0 && ` · 筛选自 ${unfilteredTotalCount} 张`}
+        {initialStatsLoading ? "加载中…" : `${totalCount} 张${filters > 0 ? ` · 筛选自 ${unfilteredTotalCount} 张` : ""}`}
       </span>
       <Popover>
         <PopoverTrigger asChild>
           <Button size="icon" variant="ghost" className="size-8" aria-label="图库更多操作"><Ellipsis /></Button>
         </PopoverTrigger>
         <PopoverContent align="end" className="w-60 p-1">
-          <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => setTagRulesOpen(true)}>
-            <Tag />规则分组
+          <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => setTagManagerOpen(true)}>
+            <Tag />标签管理
           </Button>
           <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => setStorageOpen(true)}>
             <HardDrive />存储与磁盘运维
@@ -698,13 +711,22 @@ function ImageManagerContent() {
         <div>
           <h1 className="apple-title text-[28px] leading-[1.12] font-semibold sm:text-[38px]">视觉图库</h1>
           <p className="mt-2 text-sm text-muted-foreground tabular-nums" aria-live="polite">
-            共 {unfilteredTotalCount} 张作品{filters > 0 && ` · 已筛选 ${totalCount} 张`}
-            {free !== undefined && ` · 磁盘剩余 ${formatMb(free)}`}
+            {initialStatsLoading ? (
+              <>
+                正在加载图库…
+                {free !== undefined && ` · 磁盘剩余 ${formatMb(free)}`}
+              </>
+            ) : (
+              <>
+                共 {unfilteredTotalCount} 张作品{filters > 0 && ` · 已筛选 ${totalCount} 张`}
+                {free !== undefined && ` · 磁盘剩余 ${formatMb(free)}`}
+              </>
+            )}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" className="rounded-full" onClick={() => setTagRulesOpen(true)}>
-            <Tag />规则分组
+          <Button variant="secondary" className="rounded-full" onClick={() => setTagManagerOpen(true)}>
+            <Tag />标签管理
           </Button>
           <Button variant="secondary" className="rounded-full tabular-nums" onClick={() => setStorageOpen(true)}
             title="存储与磁盘运维" aria-label="存储与磁盘运维">
@@ -746,15 +768,26 @@ function ImageManagerContent() {
               {value === "reference" ? "参考图" : "生成图"}
             </button>
           ))}
-          {allTags.filter((tag) => tag !== FAVORITE_TAG).map((tag) => (
-            <button key={tag} className={chip} aria-pressed={selectedTags.includes(tag)} title={tag + " · 长按删除分类"}
-              onPointerDown={(e) => { if (e.button === 0) startTagPress(tag); }}
-              onPointerLeave={stopTagPress} onPointerUp={stopTagPress} onPointerCancel={stopTagPress}
-              onContextMenu={(e) => e.preventDefault()}
-              onKeyDown={(e) => { if (e.key === "Delete") setTagDeleteTarget(tag); }}
-              onClick={() => { if (!tagDeleteTarget) toggleFilterTag(tag); }}>
+          <TagFilter
+            tags={tagCounts}
+            selectedTags={selectedTags}
+            onToggleTag={toggleFilterTag}
+            onClearCustomTags={() => {
+              setSelectedTags((prev) => prev.filter((t) => t === FAVORITE_TAG));
+              setPage(1);
+            }}
+            onOpenManager={() => setTagManagerOpen(true)}
+          />
+          {selectedCustomTags.map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              className={cn(chip, "bg-foreground pr-2 text-canvas hover:bg-foreground/90")}
+              title={`点击移除标签筛选：${tag}`}
+              onClick={() => toggleFilterTag(tag)}
+            >
               <span className="max-w-40 truncate">{tag}</span>
-              {pressingTag === tag && <span className="pointer-events-none absolute inset-0 origin-left animate-[grow_800ms_linear_forwards] bg-status-danger-fg/25" />}
+              <X className="size-3.5 shrink-0 opacity-75" />
             </button>
           ))}
         </div>
@@ -937,7 +970,90 @@ function ImageManagerContent() {
         </DialogContent>
       </Dialog>
 
-      <div className="grid grid-cols-2 gap-4 md:grid-cols-4 md:gap-5">
+      {isLoading && currentRows.length === 0 ? (
+        <div role="status" aria-live="polite" className="space-y-4">
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <LoaderCircle className="size-3.5 animate-spin text-focus-accent" />
+            <span>正在加载图片…</span>
+          </div>
+          <div className="grid grid-cols-2 gap-4 md:grid-cols-4 md:gap-5" aria-hidden="true">
+            {Array.from({ length: 8 }).map((_, index) => (
+              <div key={index} className="min-w-0">
+                <div
+                  style={{ aspectRatio: skeletonAspect }}
+                  className="w-full animate-pulse rounded-[20px] bg-surface-sunken shadow-[var(--card-shadow)]"
+                />
+                <div className="mt-3 space-y-2 px-1 pb-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="h-3.5 w-2/3 animate-pulse rounded-full bg-surface-sunken" />
+                    <div className="h-3 w-12 animate-pulse rounded-full bg-surface-sunken/80" />
+                  </div>
+                  <div className="h-3.5 w-1/2 animate-pulse rounded-full bg-surface-sunken/70" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : !isLoading && loadError && currentRows.length === 0 ? (
+        <div role="alert" className="bento-card flex flex-col items-center justify-center px-6 py-16 text-center">
+          <div className="mb-4 grid size-14 place-items-center rounded-full bg-status-danger-fg/10 text-status-danger-fg">
+            <AlertCircle className="size-6" />
+          </div>
+          <h2 className="text-base font-semibold text-foreground">加载图库失败</h2>
+          <p className="mt-1.5 max-w-md text-xs leading-relaxed text-muted-foreground break-all">{loadError}</p>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+            <Button type="button" className="rounded-full" onClick={() => void loadImages(page)}>
+              <RefreshCw className="size-4" />
+              重新加载
+            </Button>
+          </div>
+        </div>
+      ) : !isLoading && currentRows.length === 0 ? (
+        <div className="bento-card flex flex-col items-center justify-center px-6 py-16 text-center">
+          <div className="mb-4 grid size-14 place-items-center rounded-full bg-surface-sunken text-muted-foreground">
+            {filters > 0 ? <SearchX className="size-6" /> : <Images className="size-6" />}
+          </div>
+          <h2 className="text-base font-semibold text-foreground">
+            {filters > 0 ? "没有符合筛选条件的图片" : "图库还没有图片"}
+          </h2>
+          <p className="mt-1.5 max-w-md text-xs leading-relaxed text-muted-foreground">
+            {filters > 0
+              ? "当前会话、日期或标签筛选下暂无匹配作品，试试调整或清空筛选条件。"
+              : "在图像创作中生成作品或上传参考图后，图片会自动归档并展示在这里。"}
+          </p>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+            {filters > 0 ? (
+              <Button type="button" className="rounded-full" onClick={clearFilters}>
+                清除全部筛选
+              </Button>
+            ) : (
+              <>
+                <Button asChild className="rounded-full">
+                  <Link href="/image">前往图像创作</Link>
+                </Button>
+                <Button type="button" variant="outline" className="rounded-full" onClick={refresh}>
+                  <RefreshCw className="size-4" />
+                  刷新
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="relative">
+          {isLoading ? (
+            <div className="pointer-events-none sticky top-20 z-20 flex h-0 justify-center overflow-visible">
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex h-fit items-center gap-2 rounded-full liquid-dock px-4 py-1.5 text-xs font-medium text-foreground"
+              >
+                <LoaderCircle className="size-3.5 animate-spin text-focus-accent" />
+                <span>正在加载图片…</span>
+              </div>
+            </div>
+          ) : null}
+          <div className={cn("grid grid-cols-2 gap-4 transition-opacity duration-200 md:grid-cols-4 md:gap-5", isLoading && "pointer-events-none opacity-55")}>
         {currentRows.map((item, imageIndex) => {
           const key = imageKey(item);
           const selected = selectedSet.has(key);
@@ -1021,13 +1137,15 @@ function ImageManagerContent() {
                               <button
                                 key={tag}
                                 type="button"
+                                className="max-w-full"
+                                title={tag}
                                 onClick={() => {
                                   void handleSetTags(item, [...(item.tags ?? []), tag]);
                                   setTagEditTarget(null);
                                 }}
                               >
-                                <Badge variant="outline" className="cursor-pointer rounded-full text-xs hover:bg-surface-sunken">
-                                  {tag}
+                                <Badge variant="outline" className="max-w-full cursor-pointer rounded-full text-xs hover:bg-surface-sunken">
+                                  <span className="truncate">{tag}</span>
                                 </Badge>
                               </button>
                             ))}
@@ -1064,7 +1182,10 @@ function ImageManagerContent() {
             </article>
           );
         })}
-      </div>
+          </div>
+        </div>
+      )}
+      {totalCount > 0 ? (
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border mt-8 py-5 text-xs tabular-nums text-muted-foreground">
         <span>第 {safePage} / {pageCount} 页，共 {totalCount} 张</span>
         <Select
@@ -1171,7 +1292,7 @@ function ImageManagerContent() {
           </div>
         ) : null}
       </div>
-      {!isLoading && totalCount === 0 ? <div className="px-6 py-14 text-center text-sm text-muted-foreground">没有找到图片</div> : null}
+      ) : null}
 
       <Dialog open={dialogVisible} onOpenChange={(open) => { if (!open) closeDialog(); }}>
         <DialogContent className="max-w-sm overflow-hidden rounded-2xl">
@@ -1232,45 +1353,17 @@ function ImageManagerContent() {
           if (item) openDeleteDialog(item);
         }}
       />
-      <Dialog open={Boolean(sourceImage)} onOpenChange={(open) => {
-        if (!open) {
-          sourceRequest.current += 1;
-          setSourceImage(null);
-        }
-      }}>
-        <DialogContent className="w-[min(94vw,460px)] rounded-2xl">
-          <DialogHeader>
-            <DialogTitle>图片来源</DialogTitle>
-          </DialogHeader>
-          <div className="max-h-[60dvh] space-y-2 overflow-y-auto">
-            {sources === null ? <LoaderCircle className="mx-auto size-5 animate-spin" /> : null}
-            {sources?.length === 0 ? (
-              <p className="py-4 text-sm text-muted-foreground">当前账号没有可查看的来源会话。</p>
-            ) : null}
-            {sources?.map((source) => {
-              const params = new URLSearchParams({
-                conversation: source.conversation_id,
-                turn: source.turn_id,
-                kind: source.kind,
-                image: source.image_id,
-              });
-              return (
-                <Link
-                  key={params.toString()}
-                  href={`/image/?${params}`}
-                  onClick={rememberView}
-                  className="flex items-center gap-2 rounded-xl border border-border px-3 py-2.5 text-sm hover:bg-surface-sunken"
-                >
-                  <Badge variant="secondary">{source.kind === "result" ? "生成于" : "用作参考图"}</Badge>
-                  <span className="min-w-0 flex-1 truncate">{source.title || "未命名会话"}</span>
-                  <span className="shrink-0 text-xs text-muted-foreground">第 {source.turn_number} 轮</span>
-                  <ChevronRight className="size-4" />
-                </Link>
-              );
-            })}
-          </div>
-        </DialogContent>
-      </Dialog>
+      <ImageSourcesDialog
+        open={Boolean(sourceImage)}
+        sources={sources}
+        onOpenChange={(open) => {
+          if (!open) {
+            sourceRequest.current += 1;
+            setSourceImage(null);
+          }
+        }}
+        onNavigate={rememberView}
+      />
       <Dialog open={deleteMode === "selected"} onOpenChange={(open) => (!open ? setDeleteMode(null) : null)}>
         <DialogContent showCloseButton={false} className="rounded-2xl p-6">
           <DialogHeader className="gap-2">
@@ -1290,43 +1383,21 @@ function ImageManagerContent() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <TagRulesDialog
-        open={tagRulesOpen}
-        onOpenChange={setTagRulesOpen}
+      <TagManagerDialog
+        open={tagManagerOpen}
+        onOpenChange={setTagManagerOpen}
         conversations={conversations}
-        allTags={allTags}
+        tagCounts={tagCounts}
         defaultConversationId={selectedConversationId}
-        onApplied={() => {
+        onTagRenamed={handleTagRenamed}
+        onTagDeleted={handleTagDeleted}
+        onRulesApplied={() => {
           void loadImagesRef.current();
         }}
         onFilterByTag={(nextTag) => {
           setSelectedTags([nextTag]);
         }}
       />
-      <Dialog open={Boolean(tagDeleteTarget)} onOpenChange={(open) => { if (!open) setTagDeleteTarget(null); }}>
-        <DialogContent className="max-w-sm rounded-2xl">
-          <DialogHeader>
-            <DialogTitle>删除标签</DialogTitle>
-          </DialogHeader>
-          <p className="text-sm text-muted-foreground">
-            确定要删除标签 <span className="font-semibold">"{tagDeleteTarget}"</span> 吗？将从所有图片中移除该标签。
-          </p>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setTagDeleteTarget(null)}>
-              取消
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={() => {
-                if (tagDeleteTarget) void handleDeleteTag(tagDeleteTarget);
-                setTagDeleteTarget(null);
-              }}
-            >
-              确认删除
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </section>
   );
 }

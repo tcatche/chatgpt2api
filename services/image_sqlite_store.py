@@ -1530,9 +1530,12 @@ class ImageSQLiteStore:
             rows = conn.execute("SELECT rel, tags_json FROM image_tags").fetchall()
             for row in rows:
                 tags = json.loads(row["tags_json"])
-                if not isinstance(tags, list) or tag not in tags:
+                if not isinstance(tags, list):
                     continue
-                next_tags = [str(t) for t in tags if str(t) != tag]
+                cleaned = [str(t).strip() for t in tags if str(t).strip()]
+                if tag not in cleaned:
+                    continue
+                next_tags = list(dict.fromkeys(t for t in cleaned if t != tag))
                 if next_tags:
                     conn.execute(
                         "UPDATE image_tags SET tags_json = ? WHERE rel = ?",
@@ -1543,21 +1546,49 @@ class ImageSQLiteStore:
                 count += 1
         return count
 
-    def get_all_tag_names(self) -> list[str]:
-        seen: set[str] = set()
-        result: list[str] = []
+    def rename_tag(self, old_tag: str, new_tag: str) -> int:
+        """在单个 BEGIN IMMEDIATE 事务内重命名标签；目标标签已存在时自动合并去重。"""
+        old_name = str(old_tag or "").strip()
+        new_name = str(new_tag or "").strip()
+        if not old_name or not new_name or old_name == new_name:
+            return 0
+        count = 0
+        with self.connect(immediate=True) as conn:
+            rows = conn.execute("SELECT rel, tags_json FROM image_tags").fetchall()
+            for row in rows:
+                tags = json.loads(row["tags_json"])
+                if not isinstance(tags, list):
+                    continue
+                cleaned = [str(t).strip() for t in tags if str(t).strip()]
+                if old_name not in cleaned:
+                    continue
+                next_tags = list(dict.fromkeys(new_name if t == old_name else t for t in cleaned))
+                conn.execute(
+                    "UPDATE image_tags SET tags_json = ? WHERE rel = ?",
+                    (json.dumps(next_tags, ensure_ascii=False, separators=(",", ":")), row["rel"]),
+                )
+                count += 1
+        return count
+
+    def get_all_tag_counts(self) -> list[dict[str, object]]:
+        counts: dict[str, int] = {}
         with self.connect_readonly() as conn:
             rows = conn.execute("SELECT tags_json FROM image_tags").fetchall()
             for row in rows:
                 tags = json.loads(row["tags_json"])
                 if not isinstance(tags, list):
                     continue
-                for t in tags:
-                    name = str(t).strip()
-                    if name and name not in seen:
-                        seen.add(name)
-                        result.append(name)
-        return result
+                unique_tags = {str(t).strip() for t in tags if str(t).strip()}
+                for name in unique_tags:
+                    counts[name] = counts.get(name, 0) + 1
+        ordered = sorted(
+            counts.items(),
+            key=lambda item: (0 if item[0] == "收藏" else 1, -item[1], item[0].casefold(), item[0]),
+        )
+        return [{"tag": name, "count": count} for name, count in ordered]
+
+    def get_all_tag_names(self) -> list[str]:
+        return [str(item["tag"]) for item in self.get_all_tag_counts()]
 
 
 _default_store: ImageSQLiteStore | None = None

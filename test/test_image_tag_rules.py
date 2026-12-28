@@ -386,6 +386,112 @@ class ImageTagRulesTests(unittest.TestCase):
             self.assertEqual(resp_del.json()["removed_from"], 1)
             self.assertEqual(sqlite_store.get_tags("2026/12/a.webp"), ["收藏"])
 
+    def test_tag_counts_rename_merge_and_rule_sync_in_sqlite_and_json(self) -> None:
+        for backend in ("sqlite", "json"):
+            with self.subTest(backend=backend):
+                store = ImageSQLiteStore(self.root / f"rename_{backend}.db") if backend == "sqlite" else None
+                tags_file = self.root / f"tags_{backend}.json"
+                self.store_cfg.set_image_tag_rules([
+                    {"id": "r1", "tag": "旧分组", "pattern": r"7[4-7][A-Z]", "enabled": True},
+                    {"id": "r2", "tag": "目标分组", "pattern": r"7[4-7][A-Z]", "enabled": False},
+                    {"id": "r3", "tag": "旧分组", "pattern": "黑莲", "enabled": True},
+                ])
+                with (
+                    mock.patch.object(tags_mod, "_sqlite_store", return_value=store),
+                    mock.patch.object(tags_mod, "TAGS_FILE", tags_file),
+                ):
+                    tags_mod.save_tags({
+                        "a.webp": ["旧分组", "收藏", "旧分组"],
+                        "b.webp": ["旧分组", "目标分组"],
+                        "c.webp": ["普通"],
+                    })
+                    counts = tags_mod.get_all_tag_counts()
+                    # 收藏置顶，其余按数量降序、同数按名称升序，且同图重复标签只计 1 次
+                    self.assertEqual(counts, [
+                        {"tag": "收藏", "count": 1},
+                        {"tag": "旧分组", "count": 2},
+                        {"tag": "普通", "count": 1},
+                        {"tag": "目标分组", "count": 1},
+                    ])
+
+                    # 合并重命名：旧分组 -> 目标分组，自动去重图片标签并同步去重自动规则（保留 enabled=True）
+                    res = tags_mod.rename_tag("旧分组", "目标分组")
+                    self.assertEqual(res, {"updated_images": 2, "updated_rules": 2})
+                    self.assertEqual(tags_mod.get_tags("a.webp"), ["目标分组", "收藏"])
+                    self.assertEqual(tags_mod.get_tags("b.webp"), ["目标分组"])
+                    self.assertEqual(tags_mod.get_tags("c.webp"), ["普通"])
+
+                    synced_rules = self.store_cfg.get_image_tag_rules()
+                    self.assertEqual(len(synced_rules), 2)
+                    by_pattern = {rule["pattern"]: rule for rule in synced_rules}
+                    self.assertEqual(by_pattern[r"7[4-7][A-Z]"]["tag"], "目标分组")
+                    self.assertTrue(by_pattern[r"7[4-7][A-Z]"]["enabled"])
+                    self.assertEqual(by_pattern["黑莲"]["tag"], "目标分组")
+
+                    # 非法改名全部拦截
+                    for old_tag, new_tag in (
+                        ("", "新名"),
+                        ("收藏", "新名"),
+                        ("普通", "收藏"),
+                        ("普通", "参考图"),
+                        ("普通", "生成图"),
+                        ("普通", "bad/name"),
+                        ("普通", "bad,name"),
+                        ("普通", "普通"),
+                    ):
+                        with self.assertRaises(ValueError):
+                            tags_mod.rename_tag(old_tag, new_tag)
+
+    def test_api_tag_counts_rename_and_body_delete(self) -> None:
+        sqlite_store = ImageSQLiteStore(self.root / "api_tags.db")
+        weird_tag = "[54-57][A-Z]task22-仙门秘境"
+        sqlite_store.set_tags("2026/12/a.webp", ["收藏", weird_tag])
+        sqlite_store.set_tags("2026/12/b.webp", [weird_tag])
+        self.store_cfg.set_image_tag_rules([
+            {"id": "r1", "tag": weird_tag, "pattern": r"5[4-7][A-Z]", "enabled": True},
+        ])
+
+        client = self.api_client()
+        with mock.patch.object(tags_mod, "_sqlite_store", return_value=sqlite_store):
+            resp_list = client.get("/api/images/tags")
+            self.assertEqual(resp_list.status_code, 200)
+            payload = resp_list.json()
+            self.assertEqual(payload["tags"], ["收藏", weird_tag])
+            self.assertEqual(payload["items"], [
+                {"tag": "收藏", "count": 1},
+                {"tag": weird_tag, "count": 2},
+            ])
+
+            # POST /api/images/tags/rename 重命名含方括号的旧标签并同步规则
+            resp_rename = client.post(
+                "/api/images/tags/rename",
+                json={"old_tag": weird_tag, "new_tag": "仙门秘境54-57"},
+            )
+            self.assertEqual(resp_rename.status_code, 200)
+            self.assertEqual(resp_rename.json()["updated_images"], 2)
+            self.assertEqual(resp_rename.json()["updated_rules"], 1)
+            self.assertEqual(sqlite_store.get_tags("2026/12/a.webp"), ["收藏", "仙门秘境54-57"])
+            self.assertEqual(self.store_cfg.get_image_tag_rules()[0]["tag"], "仙门秘境54-57")
+
+            # 非法重命名返回 400
+            self.assertEqual(
+                client.post("/api/images/tags/rename", json={"old_tag": "收藏", "new_tag": "其他"}).status_code,
+                400,
+            )
+            self.assertEqual(
+                client.post("/api/images/tags/rename", json={"old_tag": "仙门秘境54-57", "new_tag": "收藏"}).status_code,
+                400,
+            )
+
+            # POST /api/images/tags/delete 拒绝删收藏，支持删自定义标签（含特殊字符）
+            self.assertEqual(client.post("/api/images/tags/delete", json={"tag": "收藏"}).status_code, 400)
+            self.assertEqual(client.post("/api/images/tags/delete", json={"tag": "  "}).status_code, 400)
+            sqlite_store.set_tags("2026/12/c.webp", [weird_tag])
+            resp_del = client.post("/api/images/tags/delete", json={"tag": weird_tag})
+            self.assertEqual(resp_del.status_code, 200)
+            self.assertEqual(resp_del.json()["removed_from"], 1)
+            self.assertEqual(sqlite_store.get_tags("2026/12/c.webp"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

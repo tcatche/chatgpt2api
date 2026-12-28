@@ -1,14 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Eye, LoaderCircle, Pencil, Play, Plus, RefreshCw, Tag, Trash2 } from "lucide-react";
+import { Eye, LoaderCircle, Pencil, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { ConversationFilter, UNLINKED_CONVERSATION_ID } from "@/app/image-manager/components/conversation-filter";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
   applyImageTagRule,
@@ -22,25 +21,31 @@ import {
 
 const FAVORITE_TAG = "收藏";
 
-type TagRulesDialogProps = {
+type TagRulesPanelProps = {
   open: boolean;
-  onOpenChange: (open: boolean) => void;
+  reloadToken?: number;
   conversations: ManagedImageConversation[];
   allTags: string[];
   defaultConversationId: string;
   onApplied: (tag?: string) => void;
   onFilterByTag: (tag: string) => void;
+  onCloseDialog: () => void;
+  onBusyChange?: (busy: boolean) => void;
+  onRulesChange?: (rules: ImageTagRule[]) => void;
 };
 
-export function TagRulesDialog({
+export function TagRulesPanel({
   open,
-  onOpenChange,
+  reloadToken = 0,
   conversations,
   allTags,
   defaultConversationId,
   onApplied,
   onFilterByTag,
-}: TagRulesDialogProps) {
+  onCloseDialog,
+  onBusyChange,
+  onRulesChange,
+}: TagRulesPanelProps) {
   const [rules, setRules] = useState<ImageTagRule[]>([]);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -86,6 +91,7 @@ export function TagRulesDialog({
       if (seq !== loadSeqRef.current) return;
       if (!Array.isArray(data.rules)) throw new Error("服务器未返回有效的规则列表");
       setRules(data.rules);
+      onRulesChange?.(data.rules);
       setLoaded(true);
     } catch (error) {
       if (seq !== loadSeqRef.current) return;
@@ -93,11 +99,15 @@ export function TagRulesDialog({
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, []);
+  }, [onRulesChange]);
 
   useEffect(() => {
     if (!open) {
+      loadSeqRef.current += 1;
+      previewSeqRef.current += 1;
       setLoaded(false);
+      setPreview(null);
+      setPreviewing(false);
       return;
     }
     void loadRules();
@@ -105,7 +115,11 @@ export function TagRulesDialog({
       loadSeqRef.current += 1;
       previewSeqRef.current += 1;
     };
-  }, [open, loadRules]);
+  }, [open, reloadToken, loadRules]);
+
+  useEffect(() => {
+    if (reloadToken > 0) resetForm();
+  }, [reloadToken, resetForm]);
 
   useEffect(() => {
     if (!open) return;
@@ -118,6 +132,9 @@ export function TagRulesDialog({
   }, [loaded, editingId, rules, resetForm]);
 
   const busy = saving || applyingId !== null;
+  useEffect(() => {
+    onBusyChange?.(busy);
+  }, [busy, onBusyChange]);
   const writeDisabled = loading || !loaded || busy;
   const trimmedTag = tag.trim();
   const trimmedPattern = pattern.trim();
@@ -184,6 +201,7 @@ export function TagRulesDialog({
     try {
       const saved = await saveImageTagRules(buildNextRules());
       setRules(saved.rules);
+      onRulesChange?.(saved.rules);
       ruleSaved = true;
       if (!editingId) {
         const created = saved.rules.find((item) => item.tag === trimmedTag && item.pattern === trimmedPattern);
@@ -227,6 +245,7 @@ export function TagRulesDialog({
     try {
       const saved = await saveImageTagRules(nextRules);
       setRules(saved.rules);
+      onRulesChange?.(saved.rules);
       if (rule.id === editingId) {
         setEnabled(nextEnabled);
         invalidatePreview();
@@ -245,6 +264,7 @@ export function TagRulesDialog({
     try {
       const saved = await saveImageTagRules(nextRules);
       setRules(saved.rules);
+      onRulesChange?.(saved.rules);
       if (editingId === rule.id) resetForm();
       toast.success(`已删除规则「${rule.tag}」（已打在图片上的标签保持不变）`);
     } catch (error) {
@@ -315,31 +335,12 @@ export function TagRulesDialog({
     invalidatePreview();
   };
 
-  const handleOpenChange = (next: boolean) => {
-    if (busy) return;
-    if (!next) {
-      loadSeqRef.current += 1;
-      setLoaded(false);
-      invalidatePreview();
-    }
-    onOpenChange(next);
-  };
-
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="flex max-h-[88dvh] w-[min(94vw,680px)] flex-col overflow-hidden">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Tag className="size-5 text-focus-accent" />
-            规则分组（自动打标签）
-          </DialogTitle>
-          <DialogDescription>
-            用正则表达式匹配提示词（严格区分大小写），新生成的图片会自动打上对应标签，也可一键回溯补打历史生成图（不含参考图）。
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="thin-scroll min-h-0 flex-1 space-y-5 overflow-y-auto pr-1">
-          {loadError ? (
+    <div className="space-y-5">
+      <p className="text-xs text-muted-foreground">
+        用正则表达式匹配提示词（严格区分大小写），新生成的图片会自动打上对应标签，也可一键回溯补打历史生成图（不含参考图）。
+      </p>
+      {loadError ? (
             <div role="alert" className="flex items-center gap-3 rounded-xl border border-status-danger-fg p-3 text-sm text-status-danger-fg">
               <span className="min-w-0 flex-1 break-all">读取分组规则失败，暂时无法保存。{loadError}</span>
               <Button type="button" variant="outline" size="sm" disabled={loading || busy} onClick={() => void loadRules()}>
@@ -558,7 +559,7 @@ export function TagRulesDialog({
                           onClick={() => {
                             if (writeDisabled) return;
                             onFilterByTag(rule.tag);
-                            handleOpenChange(false);
+                            onCloseDialog();
                           }}
                           title={`在图库中筛选「${rule.tag}」`}
                           className="inline-flex max-w-full items-center break-all rounded-full bg-surface-sunken px-2.5 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-foreground hover:text-canvas"
@@ -625,8 +626,6 @@ export function TagRulesDialog({
               </div>
             )}
           </div>
-        </div>
-      </DialogContent>
-    </Dialog>
+    </div>
   );
 }

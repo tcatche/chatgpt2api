@@ -198,7 +198,40 @@ class ImageConversationService:
             })
         return refs
 
-    def image_sources(self, identity: dict[str, object], rel: str) -> list[dict[str, Any]]:
+    @staticmethod
+    def _extract_turn_reference_images(turn: dict[str, Any], base_url: str = "") -> list[dict[str, str]]:
+        refs = turn.get("referenceImages")
+        if not isinstance(refs, list):
+            source = turn.get("sourceImage")
+            refs = [source] if isinstance(source, dict) else []
+        items: list[dict[str, str]] = []
+        seen: set[str] = set()
+        prefix = base_url.rstrip("/")
+        for ref in refs:
+            if not isinstance(ref, dict) or ref.get("removed"):
+                continue
+            raw_url = _clean(ref.get("url"))
+            if not raw_url or raw_url.startswith("data:"):
+                continue
+            ref_rel = rel_from_public_url(raw_url)
+            if raw_url.startswith(("http://", "https://")):
+                url = raw_url
+            elif prefix and ref_rel:
+                url = f"{prefix}/images/{ref_rel}"
+            else:
+                url = raw_url
+            if url in seen:
+                continue
+            seen.add(url)
+            thumb = f"{prefix}/image-thumbnails/{ref_rel}" if (prefix and ref_rel) else (f"/image-thumbnails/{ref_rel}" if ref_rel else url)
+            items.append({
+                "name": _clean(ref.get("name")),
+                "url": url,
+                "thumbnail_url": thumb,
+            })
+        return items
+
+    def image_sources(self, identity: dict[str, object], rel: str, base_url: str = "") -> list[dict[str, Any]]:
         """仅展开当前用户命中路径的会话。文件名相同不能作为来源依据。"""
         sources = []
         owner = _owner_id(identity)
@@ -218,6 +251,12 @@ class ImageConversationService:
                     for index, image in enumerate(turn.get(field) or []):
                         if not isinstance(image, dict) or image.get("removed") or rel_from_public_url(image.get("url")) != rel:
                             continue
+                        prompt = "" if turn.get("promptDeleted") else str(turn.get("prompt") or "")
+                        ref_images = (
+                            []
+                            if (kind == "result" and turn.get("resultsDeleted"))
+                            else self._extract_turn_reference_images(turn, base_url=base_url)
+                        )
                         sources.append({
                             "conversation_id": row["conversation_id"],
                             "title": row["title"],
@@ -225,6 +264,10 @@ class ImageConversationService:
                             "turn_number": number,
                             "kind": kind,
                             "image_id": _clean(image.get("id")) if kind == "result" else str(index),
+                            "prompt": prompt,
+                            "reference_images": ref_images,
+                            "model": _clean(turn.get("model") or conversation.get("model")),
+                            "created_at": _clean(turn.get("createdAt")),
                         })
                         break
         return sorted(sources, key=lambda source: source["kind"] != "result")

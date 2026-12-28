@@ -29,10 +29,11 @@ from services.image_tags_service import (
     ConversationOwnerConflict,
     apply_tag_rule,
     delete_tag,
-    get_all_tags,
+    get_all_tag_counts,
     get_tags_many,
     preview_tag_rule,
     rel_from_public_url,
+    rename_tag,
     set_tags,
     toggle_tag,
 )
@@ -65,6 +66,13 @@ class ImageDownloadRequest(BaseModel):
 class ImageTagsRequest(BaseModel):
     path: str
     tags: list[str]
+
+class ImageTagRenameRequest(BaseModel):
+    old_tag: str
+    new_tag: str
+
+class ImageTagDeleteRequest(BaseModel):
+    tag: str
 
 class ImageTagsLookupRequest(BaseModel):
     urls: list[str] = []
@@ -172,9 +180,16 @@ def create_router(app_version: str) -> APIRouter:
         )
 
     @router.get("/api/images/sources")
-    async def get_image_sources(path: str, authorization: str | None = Header(default=None)):
+    async def get_image_sources(request: Request, path: str, authorization: str | None = Header(default=None)):
         identity = require_admin(authorization)
-        return {"items": await run_in_threadpool(image_conversation_service.image_sources, identity, path.strip())}
+        return {
+            "items": await run_in_threadpool(
+                image_conversation_service.image_sources,
+                identity,
+                path.strip(),
+                resolve_image_base_url(request),
+            )
+        }
 
     @router.get("/images/{image_path:path}", include_in_schema=False)
     def get_image(image_path: str):
@@ -341,7 +356,8 @@ def create_router(app_version: str) -> APIRouter:
     @router.get("/api/images/tags")
     async def list_image_tags(authorization: str | None = Header(default=None)):
         require_admin(authorization)
-        return {"tags": await run_in_threadpool(get_all_tags)}
+        items = await run_in_threadpool(get_all_tag_counts)
+        return {"tags": [str(item["tag"]) for item in items], "items": items}
 
     @router.post("/api/images/tags")
     async def update_image_tags(body: ImageTagsRequest, authorization: str | None = Header(default=None)):
@@ -355,15 +371,36 @@ def create_router(app_version: str) -> APIRouter:
             raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
         return {"ok": True, "tags": tags}
 
+    @router.post("/api/images/tags/rename")
+    async def rename_image_tag_endpoint(body: ImageTagRenameRequest, authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        try:
+            result = await run_in_threadpool(rename_tag, body.old_tag, body.new_tag)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+        return {
+            "ok": True,
+            "old_tag": body.old_tag.strip(),
+            "new_tag": body.new_tag.strip(),
+            **result,
+        }
+
+    @router.post("/api/images/tags/delete")
+    async def delete_image_tag_by_body(body: ImageTagDeleteRequest, authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        try:
+            count = await run_in_threadpool(delete_tag, body.tag)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+        return {"ok": True, "removed_from": count}
+
     @router.delete("/api/images/tags/{tag}")
     async def delete_image_tag(tag: str, authorization: str | None = Header(default=None)):
         require_admin(authorization)
-        cleaned_tag = tag.strip()
-        if not cleaned_tag:
-            raise HTTPException(status_code=400, detail={"error": "标签名不能为空"})
-        if cleaned_tag == FAVORITE_TAG:
-            raise HTTPException(status_code=400, detail={"error": "内置「收藏」分类不支持删除"})
-        count = await run_in_threadpool(delete_tag, cleaned_tag)
+        try:
+            count = await run_in_threadpool(delete_tag, tag)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
         return {"ok": True, "removed_from": count}
 
     @router.get("/api/images/tag-rules")

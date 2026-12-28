@@ -11,6 +11,7 @@ from utils.log import logger
 
 TAGS_FILE = DATA_DIR / "image_tags.json"
 FAVORITE_TAG = "收藏"
+RESERVED_SYSTEM_TAGS = frozenset({FAVORITE_TAG, "参考图", "生成图"})
 _TAGS_LOCK = threading.RLock()
 _SQLITE_MIGRATED = False
 
@@ -156,16 +157,24 @@ def remove_tags_many(paths: set[str]) -> None:
 
 def delete_tag(tag: str) -> int:
     """从所有图片中删除指定标签，返回受影响的图片数。"""
+    cleaned = str(tag or "").strip()
+    if not cleaned:
+        raise ValueError("标签名不能为空")
+    if cleaned == FAVORITE_TAG:
+        raise ValueError("内置「收藏」分类不支持删除")
     store = _sqlite_store()
     if store is not None:
-        return store.delete_tag(tag)
+        return store.delete_tag(cleaned)
     with _TAGS_LOCK:
         data = load_tags()
         count = 0
         for rel in list(data):
-            if tag in data[rel]:
-                data[rel] = [t for t in data[rel] if t != tag]
-                if not data[rel]:
+            tags = [str(t).strip() for t in data[rel] if str(t).strip()]
+            if cleaned in tags:
+                next_tags = list(dict.fromkeys(t for t in tags if t != cleaned))
+                if next_tags:
+                    data[rel] = next_tags
+                else:
                     del data[rel]
                 count += 1
         if count > 0:
@@ -173,19 +182,61 @@ def delete_tag(tag: str) -> int:
         return count
 
 
-def get_all_tags() -> list[str]:
+def rename_tag(old_tag: str, new_tag: str) -> dict[str, int]:
+    """重命名自定义标签（目标已存在时自动合并去重），并同步更新匹配的自动规则。"""
+    old_name = str(old_tag or "").strip()
+    new_name = str(new_tag or "").strip()
+    if not old_name:
+        raise ValueError("原标签名不能为空")
+    if old_name == FAVORITE_TAG:
+        raise ValueError("内置「收藏」分类不支持重命名")
+    validate_tag_name(new_name)
+    if new_name in RESERVED_SYSTEM_TAGS:
+        raise ValueError(f"不能重命名为系统保留分类「{new_name}」")
+    if old_name == new_name:
+        raise ValueError("新标签名与原标签名相同")
+
     store = _sqlite_store()
     if store is not None:
-        return store.get_all_tag_names()
+        updated_images = store.rename_tag(old_name, new_name)
+    else:
+        with _TAGS_LOCK:
+            data = load_tags()
+            updated_images = 0
+            for rel in list(data):
+                tags = [str(t).strip() for t in data[rel] if str(t).strip()]
+                if old_name not in tags:
+                    continue
+                data[rel] = list(dict.fromkeys(new_name if t == old_name else t for t in tags))
+                updated_images += 1
+            if updated_images > 0:
+                save_tags(data)
+
+    updated_rules = config.rename_image_tag_in_rules(old_name, new_name)
+    return {"updated_images": updated_images, "updated_rules": updated_rules}
+
+
+def get_all_tag_counts() -> list[dict[str, object]]:
+    store = _sqlite_store()
+    if store is not None:
+        return store.get_all_tag_counts()
     data = load_tags()
-    seen: set[str] = set()
-    result: list[str] = []
+    counts: dict[str, int] = {}
     for tags in data.values():
-        for t in tags:
-            if t not in seen:
-                seen.add(t)
-                result.append(t)
-    return result
+        if not isinstance(tags, list):
+            continue
+        unique_tags = {str(t).strip() for t in tags if str(t).strip()}
+        for name in unique_tags:
+            counts[name] = counts.get(name, 0) + 1
+    ordered = sorted(
+        counts.items(),
+        key=lambda item: (0 if item[0] == FAVORITE_TAG else 1, -item[1], item[0].casefold(), item[0]),
+    )
+    return [{"tag": name, "count": count} for name, count in ordered]
+
+
+def get_all_tags() -> list[str]:
+    return [str(item["tag"]) for item in get_all_tag_counts()]
 
 
 def get_tags_many(rels: list[str]) -> dict[str, list[str]]:

@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useRef } from "react";
-import { LoaderCircle } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { LoaderCircle, SlidersHorizontal, DatabaseBackup, KeyRound, BookOpen, PanelsTopLeft, ShieldCheck, Server, Network } from "lucide-react";
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuthGuard } from "@/lib/use-auth-guard";
@@ -20,14 +20,14 @@ import { UserKeysCard } from "./components/user-keys-card";
 import { useSettingsStore } from "./store";
 
 const settingsTabs = [
-  { value: "basic", title: "基础配置" },
-  { value: "backup", title: "备份" },
-  { value: "keys", title: "用户密钥" },
-  { value: "api-docs", title: "接口接入" },
-  { value: "canvas", title: "画布入口" },
-  { value: "proxy", title: "FlareSolverr" },
-  { value: "cpa", title: "CPA" },
-  { value: "sub2api", title: "Sub2API" },
+  { value: "basic", icon: SlidersHorizontal, title: "基础配置" },
+  { value: "backup", icon: DatabaseBackup, title: "备份" },
+  { value: "keys", icon: KeyRound, title: "用户密钥" },
+  { value: "api-docs", icon: BookOpen, title: "接口接入" },
+  { value: "canvas", icon: PanelsTopLeft, title: "画布入口" },
+  { value: "proxy", icon: ShieldCheck, title: "FlareSolverr" },
+  { value: "cpa", icon: Server, title: "CPA" },
+  { value: "sub2api", icon: Network, title: "Sub2API" },
 ];
 
 function SettingsDataController() {
@@ -75,48 +75,84 @@ function SettingsDataController() {
 }
 
 function SettingsPageContent() {
+  const [active, setActive] = useState("basic");
+  // 首次访问才加载分类，之后保持表单和本地草稿挂载。
+  const [visited, setVisited] = useState(() => new Set(["basic"]));
+  const [desktop, setDesktop] = useState(false);
+  useEffect(() => {
+    const media = window.matchMedia("(min-width: 64rem)");
+    const sync = () => setDesktop(media.matches);
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
+
+  function selectCategory(value: string) {
+    setVisited((prev) => prev.has(value) ? prev : new Set(prev).add(value));
+    setActive(value);
+    window.scrollTo({ top: 0 });
+  }
+
   return (
-    <>
+    <div className="mx-auto max-w-[1160px] px-4 pt-6 pb-20 sm:px-6 lg:px-10 lg:pt-10">
       <SettingsDataController />
       <SettingsHeader />
-      <Tabs defaultValue="basic" className="space-y-4">
-        <div className="sticky top-3 z-20 overflow-x-auto rounded-xl border border-white/80 bg-white/90 px-3 py-2 shadow-sm backdrop-blur">
-          <TabsList variant="line" className="min-w-max justify-start">
-            {settingsTabs.map((tab) => (
-              <TabsTrigger key={tab.value} value={tab.value} className="px-4">
-                {tab.title}
+      <Tabs value={active} onValueChange={selectCategory} orientation={desktop ? "vertical" : "horizontal"}
+        className="min-w-0 gap-5 lg:items-start lg:gap-8">
+        <div className="sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-20 min-w-0 bg-canvas/90 py-2 backdrop-blur-xl lg:top-[76px] lg:w-[220px] lg:shrink-0 lg:bg-transparent lg:py-0 lg:backdrop-blur-none">
+          <TabsList aria-label="设置分类" className="hide-scrollbar flex w-full justify-start gap-1.5 overflow-x-auto rounded-none bg-transparent p-1 pb-1 lg:gap-1">
+            {settingsTabs.map(({ value, title, icon: Icon }) => (
+              <TabsTrigger key={value} value={value}
+                className="flex-none gap-2.5 rounded-full px-3.5 py-2 text-sm font-normal text-muted-foreground hover:bg-surface-sunken/60 data-[state=active]:bg-surface data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:shadow-xs data-[state=active]:[&_svg]:text-focus-accent lg:rounded-xl lg:py-2.5">
+                <Icon />{title}
               </TabsTrigger>
             ))}
           </TabsList>
         </div>
-        <TabsContent value="basic">
-          <ConfigCard />
-        </TabsContent>
-        <TabsContent value="proxy">
-          <ProxyRuntimeCard />
-        </TabsContent>
-        <TabsContent value="backup">
-          <BackupSettingsCard />
-        </TabsContent>
-        <TabsContent value="keys">
-          <UserKeysCard />
-        </TabsContent>
-        <TabsContent value="canvas">
-          <ThirdPartyAppsCard />
-        </TabsContent>
-        <TabsContent value="api-docs">
-          <ApiDocsCard />
-        </TabsContent>
-        <TabsContent value="cpa">
-          <CPAPoolsCard />
-        </TabsContent>
-        <TabsContent value="sub2api">
-          <Sub2APIConnections />
-        </TabsContent>
+        {visited.has("basic") && (
+          <TabsContent forceMount value="basic" className="min-w-0 flex-1 max-w-[820px] data-[state=inactive]:hidden">
+            <ConfigCard />
+          </TabsContent>
+        )}
+        {visited.has("proxy") && (
+          <TabsContent forceMount value="proxy" className="min-w-0 flex-1 max-w-[820px] data-[state=inactive]:hidden">
+            <ProxyRuntimeCard />
+          </TabsContent>
+        )}
+        {visited.has("backup") && (
+          <TabsContent forceMount value="backup" className="min-w-0 flex-1 max-w-[820px] data-[state=inactive]:hidden">
+            <BackupSettingsCard />
+          </TabsContent>
+        )}
+        {visited.has("keys") && (
+          <TabsContent forceMount value="keys" className="min-w-0 flex-1 max-w-[820px] data-[state=inactive]:hidden">
+            <UserKeysCard />
+          </TabsContent>
+        )}
+        {visited.has("canvas") && (
+          <TabsContent forceMount value="canvas" className="min-w-0 flex-1 max-w-[820px] data-[state=inactive]:hidden">
+            <ThirdPartyAppsCard />
+          </TabsContent>
+        )}
+        {visited.has("api-docs") && (
+          <TabsContent forceMount value="api-docs" className="min-w-0 flex-1 max-w-[820px] data-[state=inactive]:hidden">
+            <ApiDocsCard />
+          </TabsContent>
+        )}
+        {visited.has("cpa") && (
+          <TabsContent forceMount value="cpa" className="min-w-0 flex-1 max-w-[820px] data-[state=inactive]:hidden">
+            <CPAPoolsCard />
+          </TabsContent>
+        )}
+        {visited.has("sub2api") && (
+          <TabsContent forceMount value="sub2api" className="min-w-0 flex-1 max-w-[820px] data-[state=inactive]:hidden">
+            <Sub2APIConnections />
+          </TabsContent>
+        )}
       </Tabs>
       <CPAPoolDialog />
       <ImportBrowserDialog />
-    </>
+    </div>
   );
 }
 
@@ -126,7 +162,7 @@ export default function SettingsPage() {
   if (isCheckingAuth || !session || session.role !== "admin") {
     return (
       <div className="flex min-h-[40vh] items-center justify-center">
-        <LoaderCircle className="size-5 animate-spin text-stone-400" />
+        <LoaderCircle className="size-5 animate-spin text-subtle-foreground" />
       </div>
     );
   }

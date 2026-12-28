@@ -1,15 +1,30 @@
 const themeScript = `
 (() => {
+  const system = window.matchMedia("(prefers-color-scheme: dark)");
+  let preference = "system";
   try {
-    const stored = localStorage.getItem("chatgpt2api-theme");
-    const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-    const theme = stored === "light" || stored === "dark" ? stored : prefersDark ? "dark" : "light";
-    document.documentElement.classList.toggle("dark", theme === "dark");
-    document.documentElement.style.colorScheme = theme;
-  } catch {
-    document.documentElement.classList.remove("dark");
-    document.documentElement.style.colorScheme = "light";
+    preference = localStorage.getItem("chatgpt2api-theme") || "system";
+  } catch {}
+  const apply = () => {
+    const dark = preference === "dark" || (preference !== "light" && system.matches);
+    const root = document.documentElement;
+    root.classList.toggle("dark", dark);
+    root.style.colorScheme = dark ? "dark" : "light";
+    root.dataset.theme = preference;
+    document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
+      meta.content = dark ? "#000000" : "#F5F5F7";
+    });
+  };
+  apply();
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", apply, { once: true });
   }
+  system.addEventListener("change", apply);
+  window.addEventListener("studio-theme", (event) => {
+    preference = event.detail;
+    apply();
+    try { localStorage.setItem("chatgpt2api-theme", preference); } catch {}
+  });
 })();
 `;
 

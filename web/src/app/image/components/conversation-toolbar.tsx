@@ -1,6 +1,7 @@
 "use client";
 
 import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ChevronDown, Download, Ellipsis, ListChecks, LoaderCircle, Replace, RotateCcw, SlidersHorizontal, Square, Star } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -190,7 +191,8 @@ export type ConversationToolbarProps = {
   stopping: boolean;
   onStopQueued: (conversationId: string) => Promise<void>;
   formatConversationTime: (value: string) => string;
-  className?: string;
+  mobileTarget: HTMLDivElement | null;
+  dockTarget: HTMLDivElement | null;
 };
 
 export const ConversationToolbar = memo(function ConversationToolbar({
@@ -203,9 +205,10 @@ export const ConversationToolbar = memo(function ConversationToolbar({
   stopping,
   onStopQueued,
   formatConversationTime,
-  className,
+  mobileTarget,
+  dockTarget,
 }: ConversationToolbarProps) {
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState<"mobile" | "desktop" | "dock" | false>(false);
   const [retryOpen, setRetryOpen] = useState(false);
   const [replaceSources, setReplaceSources] = useState<ReplaceSourcesByScope | null>(null);
   const [reasons, setReasons] = useState<ErrorReason[]>(defaultReasons);
@@ -468,33 +471,38 @@ export const ConversationToolbar = memo(function ConversationToolbar({
   const reversedIndexedTurns = indexedTurns.slice().reverse();
   const visibleDialogTurns = reversedIndexedTurns.slice(0, batchVisibleCount);
   const hiddenDialogTurnCount = Math.max(0, reversedIndexedTurns.length - visibleDialogTurns.length);
-  const badgeDotColor = activeImageCount > 0 ? "bg-amber-500" : errorImageCount > 0 ? "bg-rose-500" : "";
+  const badgeDotColor = errorImageCount > 0 ? "bg-status-warning-dot" : activeImageCount > 0 ? "bg-primary" : "";
 
-  return (
-    <div className={cn("flex items-center gap-1.5 text-[10px] sm:text-[11px]", className)}>
-      <Popover open={menuOpen} onOpenChange={setMenuOpen}>
+  // 三个入口共用同一套任务锁和重试、替换、批量操作弹窗。
+  const renderMenu = (position: "mobile" | "desktop" | "dock") => {
+    const open = menuOpen === position;
+    return (
+      <Popover open={open} onOpenChange={(next) => setMenuOpen(next ? position : false)}>
         <PopoverTrigger asChild>
           <Button
             type="button"
-            variant="outline"
-            size="sm"
-            className="relative h-auto shrink-0 gap-1 rounded-full border-stone-200 bg-white px-2 py-1 text-[10px] font-medium text-stone-600 shadow-none hover:bg-stone-50 sm:px-2.5 sm:py-1.5 sm:text-[11px]"
+            variant="ghost"
+            size="icon"
+            className="relative size-8 rounded-full bg-surface-sunken/80 text-muted-foreground hover:text-foreground"
             title="会话操作与导出"
             aria-label="会话操作与导出"
           >
             {batchSubmitting || stopping ? (
               <LoaderCircle className="size-3 animate-spin sm:size-3.5" />
             ) : (
-              <Ellipsis className="size-3 sm:size-3.5" />
+              <Ellipsis className="size-4" />
             )}
-            <span className="hidden sm:inline">更多</span>
             {badgeDotColor ? (
-              <span className={cn("absolute -right-0.5 -top-0.5 size-2 rounded-full ring-2 ring-white", badgeDotColor)} />
+              <span className={cn("absolute right-1 top-1 size-2 rounded-full ring-2 ring-surface", badgeDotColor)} />
             ) : null}
           </Button>
         </PopoverTrigger>
-        <PopoverContent align="start" side="top" className="max-h-[70vh] w-72 overflow-y-auto p-1.5">
-          <div className="px-2.5 pb-1 pt-1 text-[10px] font-medium uppercase tracking-wide text-stone-400">
+        <PopoverContent
+          align={position === "desktop" ? "start" : "end"}
+          side={position === "dock" ? "top" : "bottom"}
+          className="max-h-[70vh] w-72 overflow-y-auto rounded-2xl p-1.5"
+        >
+          <div className="px-2.5 pb-1 pt-1 text-xs font-medium text-subtle-foreground">
             批量与任务
           </div>
           {queuedImageCount > 0 ? (
@@ -505,7 +513,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
                 setMenuOpen(false);
                 void onStopQueued(conversation.id);
               }}
-              className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left text-rose-600 transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-45"
+              className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left text-status-danger-fg transition-colors hover:bg-status-danger-fg/10 disabled:cursor-not-allowed disabled:opacity-45"
             >
               <span className="mt-0.5">
                 {stopping ? <LoaderCircle className="size-3.5 animate-spin" /> : <Square className="size-3.5" />}
@@ -514,7 +522,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
                 <span className="block text-xs font-medium">
                   停止排队（{queuedImageCount}）
                 </span>
-                <span className="mt-0.5 block text-[11px] leading-4 text-rose-400">
+                <span className="mt-0.5 block text-xs leading-4 text-status-danger-fg">
                   生成中的任务继续完成，排队任务可稍后重试
                 </span>
               </span>
@@ -524,16 +532,16 @@ export const ConversationToolbar = memo(function ConversationToolbar({
             type="button"
             disabled={errorImageCount === 0 || batchSubmitting}
             onClick={() => void handleBatchRegenerateErrors()}
-            className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+            className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-surface-sunken disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
           >
-            <span className="mt-0.5 text-rose-500">
+            <span className="mt-0.5 text-status-danger-fg">
               {batchSubmitting ? <LoaderCircle className="size-3.5 animate-spin" /> : <RotateCcw className="size-3.5" />}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-xs font-medium text-stone-800">
-                重试出错图片{errorImageCount > 0 ? <span className="ml-1 text-rose-500">（{errorImageCount}）</span> : null}
+              <span className="block text-xs font-medium text-foreground">
+                重试出错图片{errorImageCount > 0 ? <span className="ml-1 text-status-danger-fg">（{errorImageCount}）</span> : null}
               </span>
-              <span className="mt-0.5 block text-[11px] leading-4 text-stone-400">
+              <span className="mt-0.5 block text-xs leading-4 text-subtle-foreground">
                 只重跑失败的单张图，已有成功结果不变
               </span>
             </span>
@@ -548,40 +556,40 @@ export const ConversationToolbar = memo(function ConversationToolbar({
               setShowDetails(false);
               setRetryOpen(true);
             }}
-            className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-stone-100 disabled:opacity-45 disabled:hover:bg-transparent"
+            className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface-sunken disabled:opacity-45 disabled:hover:bg-transparent"
           >
-            <SlidersHorizontal className="mt-0.5 size-3.5 text-stone-500" />
+            <SlidersHorizontal className="mt-0.5 size-3.5 text-muted-foreground" />
             <span>
               <span className="block text-xs font-medium">按失败原因重试…</span>
-              <span className="mt-0.5 block text-[11px] text-stone-400">多选失败原因，确认张数后重新提交</span>
+              <span className="mt-0.5 block text-xs text-subtle-foreground">多选失败原因，确认张数后重新提交</span>
             </span>
           </button>
           <button
             type="button"
             disabled={batchSubmitting}
             onClick={openPromptEditor}
-            className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-stone-100 disabled:opacity-45 disabled:hover:bg-transparent"
+            className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface-sunken disabled:opacity-45 disabled:hover:bg-transparent"
           >
-            <Replace className="mt-0.5 size-3.5 text-sky-600" />
+            <Replace className="mt-0.5 size-3.5 text-foreground" />
             <span>
               <span className="block text-xs font-medium">批量替换提示词…</span>
-              <span className="mt-0.5 block text-[11px] text-stone-400">按范围预览改动，替换后重新生成</span>
+              <span className="mt-0.5 block text-xs text-subtle-foreground">按范围预览改动，替换后重新生成</span>
             </span>
           </button>
           <button
             type="button"
             disabled={favoriteImageCount === 0 || batchSubmitting}
             onClick={() => void handleBatchRegenerateFavorites()}
-            className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+            className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-surface-sunken disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
           >
-            <span className="mt-0.5 text-amber-500">
+            <span className="mt-0.5 text-status-warning-fg">
               <Star className="size-3.5" />
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-xs font-medium text-stone-800">
-                重生成收藏图片{favoriteImageCount > 0 ? <span className="ml-1 text-amber-600">（{favoriteImageCount}）</span> : null}
+              <span className="block text-xs font-medium text-foreground">
+                重生成收藏图片{favoriteImageCount > 0 ? <span className="ml-1 text-status-warning-fg">（{favoriteImageCount}）</span> : null}
               </span>
-              <span className="mt-0.5 block text-[11px] leading-4 text-stone-400">
+              <span className="mt-0.5 block text-xs leading-4 text-subtle-foreground">
                 按收藏张数各再生成一张，原图保留
               </span>
             </span>
@@ -596,26 +604,26 @@ export const ConversationToolbar = memo(function ConversationToolbar({
               setBatchVisibleCount(50);
               setBatchOpen(true);
             }}
-            className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+            className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-surface-sunken disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
           >
-            <span className="mt-0.5 text-stone-400">
+            <span className="mt-0.5 text-subtle-foreground">
               <ListChecks className="size-3.5" />
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-xs font-medium text-stone-800">
+              <span className="block text-xs font-medium text-foreground">
                 按轮次勾选重生成…
               </span>
-              <span className="mt-0.5 block text-[11px] leading-4 text-stone-400">
+              <span className="mt-0.5 block text-xs leading-4 text-subtle-foreground">
                 手动挑选指定轮次重新生成
               </span>
             </span>
           </button>
 
-          <div className="my-1 border-t border-stone-100" />
-          <div className="px-2.5 pb-1 pt-1 text-[10px] font-medium uppercase tracking-wide text-stone-400">
+          <div className="my-1 border-t border-border" />
+          <div className="px-2.5 pb-1 pt-1 text-xs font-medium text-subtle-foreground">
             导出本会话
           </div>
-          {EXPORT_OPTIONS.map((option) => {
+          {open && EXPORT_OPTIONS.map((option) => {
             const count = option.count(conversation);
             const disabled = count === 0;
             return (
@@ -624,21 +632,29 @@ export const ConversationToolbar = memo(function ConversationToolbar({
                 type="button"
                 disabled={disabled}
                 onClick={() => handleExport(option)}
-                className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+                className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-surface-sunken disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
               >
-                <span className="mt-0.5 text-stone-400">{option.icon}</span>
+                <span className="mt-0.5 text-subtle-foreground">{option.icon}</span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-xs font-medium text-stone-800">
+                  <span className="block text-xs font-medium text-foreground">
                     {option.label}
-                    {disabled ? null : <span className="ml-1 text-stone-400">（{count}）</span>}
+                    {disabled ? null : <span className="ml-1 text-subtle-foreground">（{count}）</span>}
                   </span>
-                  <span className="mt-0.5 block text-[11px] leading-4 text-stone-400">{option.description}</span>
+                  <span className="mt-0.5 block text-xs leading-4 text-subtle-foreground">{option.description}</span>
                 </span>
               </button>
             );
           })}
         </PopoverContent>
       </Popover>
+    );
+  };
+
+  return (
+    <>
+      {renderMenu("desktop")}
+      {mobileTarget && createPortal(renderMenu("mobile"), mobileTarget)}
+      {dockTarget && createPortal(renderMenu("dock"), dockTarget)}
 
       <Dialog open={!!replaceSources} onOpenChange={(open) => {
         if (!open && !batchSubmitting) setReplaceSources(null);
@@ -659,9 +675,9 @@ export const ConversationToolbar = memo(function ConversationToolbar({
         <DialogContent showCloseButton={!batchSubmitting} className="w-[min(94vw,460px)] rounded-2xl p-4 sm:p-6">
           <DialogHeader>
             <DialogTitle>按失败原因重试</DialogTitle>
-            <div className="mt-1 flex items-center justify-between text-xs text-stone-500">
+            <div className="mt-1 flex items-center justify-between text-xs text-muted-foreground">
               已选 {selectedFailures.size} / {errorImageCount} 张
-              <button type="button" className="text-sky-700 dark:text-sky-300" onClick={() => {
+              <button type="button" className="text-foreground" onClick={() => {
                 const all = selectedFailures.size === errorImageCount;
                 setReasons(all ? [] : [...failureGroups.keys()].filter((key) => key !== "unknown"));
                 setSelectedDetails(new Set(all ? [] : details.keys()));
@@ -675,22 +691,22 @@ export const ConversationToolbar = memo(function ConversationToolbar({
               if (reason === "unknown") {
                 return (
                   <div key={reason} className="min-w-0">
-                    <div className="flex items-center gap-2 rounded-lg px-2 hover:bg-stone-100 dark:hover:bg-white/5">
+                    <div className="flex items-center gap-2 rounded-lg px-2 hover:bg-surface-sunken">
                       <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 py-2 text-sm">
                         <Checkbox
                           checked={selectedDetailCount === count ? true : selectedDetailCount ? "indeterminate" : false}
-                          className="data-[state=indeterminate]:border-stone-600 data-[state=indeterminate]:bg-stone-600"
+                          className="data-[state=indeterminate]:border-border-strong data-[state=indeterminate]:bg-border-strong"
                           onCheckedChange={(checked) => setSelectedDetails(new Set(checked ? details.keys() : []))}
                         />
                         {ERROR_LABELS.unknown}
-                        <span className="ml-auto text-xs text-stone-500 tabular-nums">
+                        <span className="ml-auto text-xs text-muted-foreground tabular-nums">
                           {selectedDetailCount ? selectedDetailCount + " / " : ""}{count} 张
                         </span>
                       </label>
                       <button
                         type="button"
                         aria-expanded={showDetails}
-                        className="inline-flex items-center gap-1 py-2 text-xs text-stone-600 dark:text-stone-300"
+                        className="inline-flex items-center gap-1 py-2 text-xs text-muted-foreground"
                         onClick={() => setShowDetails((open) => !open)}
                       >
                         {showDetails ? "收起" : "明细"}
@@ -698,9 +714,9 @@ export const ConversationToolbar = memo(function ConversationToolbar({
                       </button>
                     </div>
                     {showDetails && (
-                      <div className="ml-4 space-y-1 border-l border-stone-200 pl-2">
+                      <div className="ml-4 space-y-1 border-l border-border pl-2">
                         {Array.from(details, ([message, ids]) => (
-                          <label key={message} title={message} className="flex cursor-pointer items-start gap-2 rounded-lg px-2 py-2 text-xs leading-5 hover:bg-stone-100 dark:hover:bg-white/5">
+                          <label key={message} title={message} className="flex cursor-pointer items-start gap-2 rounded-lg px-2 py-2 text-xs leading-5 hover:bg-surface-sunken">
                             <Checkbox
                               className="mt-0.5"
                               checked={selectedDetails.has(message)}
@@ -712,7 +728,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
                               })}
                             />
                             <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">{message}</span>
-                            <span className="shrink-0 text-stone-500 tabular-nums">{ids.length} 张</span>
+                            <span className="shrink-0 text-muted-foreground tabular-nums">{ids.length} 张</span>
                           </label>
                         ))}
                       </div>
@@ -721,7 +737,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
                 );
               }
               return (
-                <label key={reason} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-sm hover:bg-stone-100 dark:hover:bg-white/5">
+                <label key={reason} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-sm hover:bg-surface-sunken">
                   <Checkbox
                     checked={reasons.includes(reason)}
                     onCheckedChange={(checked) => setReasons((prev) =>
@@ -729,13 +745,13 @@ export const ConversationToolbar = memo(function ConversationToolbar({
                     )}
                   />
                   {ERROR_LABELS[reason]}
-                  <span className="ml-auto text-xs text-stone-500 tabular-nums">{count} 张</span>
+                  <span className="ml-auto text-xs text-muted-foreground tabular-nums">{count} 张</span>
                 </label>
               );
             })}
-            {failureGroups.size === 0 ? <p className="text-sm text-stone-500">没有可重试的图片</p> : null}
+            {failureGroups.size === 0 ? <p className="text-sm text-muted-foreground">没有可重试的图片</p> : null}
           </div>
-          <p className="text-xs leading-5 text-stone-500">
+          <p className="text-xs leading-5 text-muted-foreground">
             仅重新提交当前会话中勾选的失败图片，会消耗额度。
             {failureGroups.has("timeout") ? "超时任务可能仍在生成，重新提交可能会重复出图。" : null}
           </p>
@@ -761,7 +777,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
         <DialogContent className="w-[min(94vw,640px)] rounded-2xl">
           <DialogHeader className="gap-1">
             <DialogTitle>按轮次勾选重新生成</DialogTitle>
-            <p className="text-xs leading-5 text-stone-500">
+            <p className="text-xs leading-5 text-muted-foreground">
               勾选轮次后每轮各新增一次生成，不覆盖原有结果，会重新消耗额度。
             </p>
           </DialogHeader>
@@ -797,7 +813,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
             </Button>
             <button
               type="button"
-              className="text-xs text-stone-400 transition hover:text-stone-700 disabled:opacity-50"
+              className="text-xs text-subtle-foreground transition-colors hover:text-foreground disabled:opacity-50"
               onClick={() => setBatchSelection([])}
               disabled={batchSelection.length === 0}
             >
@@ -819,10 +835,10 @@ export const ConversationToolbar = memo(function ConversationToolbar({
                     }
                   }}
                   className={cn(
-                    "flex items-start gap-2.5 rounded-xl border px-3 py-2 text-xs transition",
+                    "flex items-start gap-2.5 rounded-xl border px-3 py-2 text-xs transition-colors",
                     eligible
-                      ? "cursor-pointer border-stone-200 bg-white hover:bg-stone-50 dark:border-white/10 dark:bg-white/5 dark:hover:bg-white/10"
-                      : "cursor-not-allowed border-stone-100 bg-stone-50 opacity-60 dark:border-white/5 dark:bg-white/5",
+                      ? "cursor-pointer border-border bg-surface hover:bg-surface-sunken"
+                      : "cursor-not-allowed border-border bg-surface-sunken opacity-60",
                   )}
                 >
                   <Checkbox
@@ -833,19 +849,19 @@ export const ConversationToolbar = memo(function ConversationToolbar({
                     onCheckedChange={(value) => toggleBatchTurn(turn.id, Boolean(value))}
                   />
                   <span className="min-w-0 flex-1">
-                    <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-stone-400">
-                      <span className="font-medium text-stone-700 dark:text-stone-200">第 {turnIndex + 1} 轮</span>
+                    <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-subtle-foreground">
+                      <span className="font-medium text-foreground">第 {turnIndex + 1} 轮</span>
                       <span>{turnStatusLabel(turn.status)}</span>
-                      {hasError ? <span className="text-rose-500">有失败图</span> : null}
+                      {hasError ? <span className="text-status-danger-fg">有失败图</span> : null}
                       <span>{turn.model}</span>
                       <span>{imageCount} 张</span>
                       <span>{formatConversationTime(turn.createdAt)}</span>
                     </span>
-                    <span className="mt-0.5 block truncate text-stone-700 dark:text-stone-200" title={turn.prompt || "（无提示词）"}>
+                    <span className="mt-0.5 block truncate text-foreground" title={turn.prompt || "（无提示词）"}>
                       {turn.prompt || "（无提示词）"}
                     </span>
                     {!eligible ? (
-                      <span className="mt-0.5 block text-[11px] text-stone-400">
+                      <span className="mt-0.5 block text-xs text-subtle-foreground">
                         {turn.prompt.trim() ? "正在生成，等这一轮结束后再选" : "没有提示词，无法重新生成"}
                       </span>
                     ) : null}
@@ -868,7 +884,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
             ) : null}
           </div>
           <DialogFooter className="items-center gap-2">
-            <span className="mr-auto text-xs text-stone-500">
+            <span className="mr-auto text-xs text-muted-foreground">
               已选 {selectedTurns.length} 个任务 · 共 {selectedImageCount} 张图
             </span>
             <Button type="button" variant="ghost" onClick={() => setBatchOpen(false)}>
@@ -885,6 +901,6 @@ export const ConversationToolbar = memo(function ConversationToolbar({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </>
   );
 });

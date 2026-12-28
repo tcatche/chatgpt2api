@@ -98,9 +98,9 @@ export function BackupSettingsCard() {
 
   if (isLoadingConfig) {
     return (
-      <Card className="rounded-2xl border-white/80 bg-white/90 shadow-sm">
-        <CardContent className="flex items-center justify-center p-10">
-          <LoaderCircle className="size-5 animate-spin text-stone-400" />
+      <Card className="bento-card min-w-0 p-6 [overflow-wrap:anywhere]">
+        <CardContent className="flex items-center justify-center p-4">
+          <LoaderCircle className="size-5 animate-spin text-subtle-foreground" />
         </CardContent>
       </Card>
     );
@@ -167,38 +167,38 @@ export function BackupSettingsCard() {
 
   return (
     <>
-      <Card className="rounded-2xl border-white/80 bg-white/90 shadow-sm">
-        <CardContent className="space-y-6 p-6">
-          <div className="flex items-start justify-between gap-4">
+      <Card className="bento-card min-w-0 p-6 [overflow-wrap:anywhere]">
+        <CardContent className="space-y-6 p-0">
+          <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="flex items-center gap-3">
-              <div className="flex size-10 items-center justify-center rounded-xl bg-stone-100">
-                <CloudUpload className="size-5 text-stone-600" />
+              <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-focus-accent/10 text-focus-accent">
+                <CloudUpload className="size-5 text-focus-accent" />
               </div>
               <div>
                 <h2 className="text-lg font-semibold tracking-tight">R2 备份管理</h2>
-                <p className="text-sm text-stone-500">将关键数据定时备份到 Cloudflare R2，支持可选加密、轮替、手动执行与历史清理。</p>
+                <p className="text-sm text-muted-foreground">将关键数据定时备份到 Cloudflare R2，支持可选加密、轮替、手动执行与历史清理。</p>
               </div>
             </div>
             <div className="flex items-center gap-2">
-              <Badge variant={backupState?.running ? "warning" : backupState?.last_status === "success" ? "success" : "secondary"} className="rounded-md">
+              <Badge variant={backupState?.running ? "warning" : backupState?.last_status === "success" ? "success" : "secondary"} className="rounded-full">
                 {backupState?.running ? "备份中" : backupState?.last_status === "success" ? "最近成功" : backupState?.last_status === "error" ? "最近失败" : "未执行"}
               </Badge>
             </div>
           </div>
 
-          <div className="rounded-xl border border-stone-200 bg-stone-50 px-4 py-3 text-sm leading-6 text-stone-600">
+          <div className="rounded-2xl bg-surface-sunken/60 px-4 py-3 text-sm leading-6 text-muted-foreground">
             账号与用户密钥会从当前存储后端导出逻辑快照，不依赖底层是 `json`、`sqlite`、`postgres` 还是 `git`。图片目录默认不备份，避免备份体积过大。
           </div>
 
-          <div className="grid gap-4 md:grid-cols-2">
-            <label className="flex items-center gap-3 rounded-xl border border-stone-200 bg-white px-4 py-3 text-sm text-stone-700">
+          <div className="grid gap-5 lg:grid-cols-2">
+            <label className="flex items-center gap-3 border-t border-border pt-3 text-sm text-foreground">
               <Checkbox
                 checked={Boolean(backup.enabled)}
                 onCheckedChange={(checked) => setBackupField("enabled", Boolean(checked))}
               />
               启用定时备份
             </label>
-            <label className="flex items-center gap-3 rounded-xl border border-stone-200 bg-white px-4 py-3 text-sm text-stone-700">
+            <label className="flex items-center gap-3 border-t border-border pt-3 text-sm text-foreground">
               <Checkbox
                 checked={Boolean(backup.encrypt)}
                 onCheckedChange={(checked) => setBackupField("encrypt", Boolean(checked))}
@@ -206,9 +206,9 @@ export function BackupSettingsCard() {
               启用备份加密
             </label>
 
-          <div className="space-y-2 md:col-span-2">
-            <label className="text-sm text-stone-700">备份存储</label>
-            <div className="inline-flex rounded-xl border border-stone-200 bg-white p-1">
+          <div className="space-y-2 lg:col-span-2">
+            <label className="text-sm text-foreground">备份存储</label>
+            <div className="flex w-fit max-w-full rounded-full bg-surface-sunken p-1">
               {[
                 { value: "cloudflare_r2", label: "Cloudflare R2" },
                 { value: "webdav", label: "WebDAV" },
@@ -219,15 +219,15 @@ export function BackupSettingsCard() {
                   onClick={() => setBackupField("provider", option.value)}
                   className={
                     provider === option.value
-                      ? "rounded-lg bg-stone-950 px-3.5 py-1.5 text-sm font-medium text-white"
-                      : "rounded-lg px-3.5 py-1.5 text-sm text-stone-600 transition hover:bg-stone-100"
+                      ? "rounded-full bg-surface px-3.5 py-1.5 text-sm font-medium text-foreground shadow-xs"
+                      : "rounded-full px-3.5 py-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
                   }
                 >
                   {option.label}
                 </button>
               ))}
             </div>
-            <p className="text-xs text-stone-500">
+            <p className="text-xs text-muted-foreground">
               {provider === "webdav"
                 ? "备份写入 WebDAV 目录，适合已有的自建网盘。"
                 : "备份写入 Cloudflare R2 桶，需要 R2 的 S3 访问凭证。"}
@@ -237,80 +237,80 @@ export function BackupSettingsCard() {
           {provider === "webdav" ? (
             <>
               <div className="space-y-2">
-                <label className="text-sm text-stone-700">WebDAV 地址</label>
-                <Input value={String(backup.webdav_url || "")} onChange={(event) => setBackupField("webdav_url", event.target.value)} placeholder="https://nas.example.com/webdav" className="h-10 rounded-xl border-stone-200 bg-white" />
+                <label className="text-sm text-foreground">WebDAV 地址</label>
+                <Input value={String(backup.webdav_url || "")} onChange={(event) => setBackupField("webdav_url", event.target.value)} placeholder="https://nas.example.com/webdav" className="font-mono" />
               </div>
               <div className="space-y-2">
-                <label className="text-sm text-stone-700">根目录</label>
-                <Input value={String(backup.webdav_root_path || "")} onChange={(event) => setBackupField("webdav_root_path", event.target.value)} placeholder="chatgpt2api" className="h-10 rounded-xl border-stone-200 bg-white" />
-                <p className="text-xs text-stone-500">必填，WebDAV 账号下的路径，例如 `chatgpt2api`。</p>
+                <label className="text-sm text-foreground">根目录</label>
+                <Input value={String(backup.webdav_root_path || "")} onChange={(event) => setBackupField("webdav_root_path", event.target.value)} placeholder="chatgpt2api" />
+                <p className="text-xs text-muted-foreground">必填，WebDAV 账号下的路径，例如 `chatgpt2api`。</p>
               </div>
               <div className="space-y-2">
-                <label className="text-sm text-stone-700">用户名</label>
-                <Input value={String(backup.webdav_username || "")} onChange={(event) => setBackupField("webdav_username", event.target.value)} className="h-10 rounded-xl border-stone-200 bg-white" />
+                <label className="text-sm text-foreground">用户名</label>
+                <Input value={String(backup.webdav_username || "")} onChange={(event) => setBackupField("webdav_username", event.target.value)} />
               </div>
               <div className="space-y-2">
-                <label className="text-sm text-stone-700">密码</label>
-                <Input type="password" value={String(backup.webdav_password || "")} onChange={(event) => setBackupField("webdav_password", event.target.value)} className="h-10 rounded-xl border-stone-200 bg-white" />
+                <label className="text-sm text-foreground">密码</label>
+                <Input type="password" value={String(backup.webdav_password || "")} onChange={(event) => setBackupField("webdav_password", event.target.value)} className="font-mono" />
               </div>
-              <p className="text-xs text-stone-500 md:col-span-2">
+              <p className="text-xs text-muted-foreground lg:col-span-2">
                 地址、用户名、密码留空时自动沿用「图片存储」里的 WebDAV 连接；根目录与备份文件夹必须自己填，备份最终写到「地址/根目录/备份文件夹」。
               </p>
             </>
           ) : (
             <>
               <div className="space-y-2">
-                <label className="text-sm text-stone-700">Cloudflare Account ID</label>
-                <Input value={String(backup.account_id || "")} onChange={(event) => setBackupField("account_id", event.target.value)} className="h-10 rounded-xl border-stone-200 bg-white" />
+                <label className="text-sm text-foreground">Cloudflare Account ID</label>
+                <Input value={String(backup.account_id || "")} onChange={(event) => setBackupField("account_id", event.target.value)} />
               </div>
               <div className="space-y-2">
-                <label className="text-sm text-stone-700">Bucket 名称</label>
-                <Input value={String(backup.bucket || "")} onChange={(event) => setBackupField("bucket", event.target.value)} className="h-10 rounded-xl border-stone-200 bg-white" />
+                <label className="text-sm text-foreground">Bucket 名称</label>
+                <Input value={String(backup.bucket || "")} onChange={(event) => setBackupField("bucket", event.target.value)} />
               </div>
               <div className="space-y-2">
-                <label className="text-sm text-stone-700">Access Key ID</label>
-                <Input value={String(backup.access_key_id || "")} onChange={(event) => setBackupField("access_key_id", event.target.value)} className="h-10 rounded-xl border-stone-200 bg-white" />
+                <label className="text-sm text-foreground">Access Key ID</label>
+                <Input value={String(backup.access_key_id || "")} onChange={(event) => setBackupField("access_key_id", event.target.value)} className="font-mono" />
               </div>
               <div className="space-y-2">
-                <label className="text-sm text-stone-700">Secret Access Key</label>
-                <Input type="password" value={String(backup.secret_access_key || "")} onChange={(event) => setBackupField("secret_access_key", event.target.value)} className="h-10 rounded-xl border-stone-200 bg-white" />
+                <label className="text-sm text-foreground">Secret Access Key</label>
+                <Input type="password" value={String(backup.secret_access_key || "")} onChange={(event) => setBackupField("secret_access_key", event.target.value)} className="font-mono" />
               </div>
             </>
           )}
 
           <div className="space-y-2">
-            <label className="text-sm text-stone-700">{provider === "webdav" ? "备份文件夹" : "备份前缀"}</label>
-            <Input value={String(backup.prefix || "")} onChange={(event) => setBackupField("prefix", event.target.value)} placeholder="backups" className="h-10 rounded-xl border-stone-200 bg-white" />
-            <p className="text-xs text-stone-500">
+            <label className="text-sm text-foreground">{provider === "webdav" ? "备份文件夹" : "备份前缀"}</label>
+            <Input value={String(backup.prefix || "")} onChange={(event) => setBackupField("prefix", event.target.value)} placeholder="backups" />
+            <p className="text-xs text-muted-foreground">
               {provider === "webdav" ? "备份写入「根目录」下的这个文件夹，不存在会自动创建。" : "R2 内对象前缀，例如 `backups/prod`。"}
             </p>
           </div>
           <div className="space-y-2">
-            <label className="text-sm text-stone-700">定时备份间隔</label>
-            <Input value={String(backup.interval_minutes || "")} onChange={(event) => setBackupField("interval_minutes", event.target.value)} placeholder="360" className="h-10 rounded-xl border-stone-200 bg-white" />
-            <p className="text-xs text-stone-500">单位分钟，服务启动后会按此间隔自动轮询执行。</p>
+            <label className="text-sm text-foreground">定时备份间隔</label>
+            <Input value={String(backup.interval_minutes || "")} onChange={(event) => setBackupField("interval_minutes", event.target.value)} placeholder="360" />
+            <p className="text-xs text-muted-foreground">单位分钟，服务启动后会按此间隔自动轮询执行。</p>
           </div>
 
           <div className="space-y-2">
-            <label className="text-sm text-stone-700">保留备份数量</label>
-            <Input value={String(backup.rotation_keep || "")} onChange={(event) => setBackupField("rotation_keep", event.target.value)} placeholder="10" className="h-10 rounded-xl border-stone-200 bg-white" />
-            <p className="text-xs text-stone-500">成功上传后自动删除更旧的备份。填 `0` 表示不自动轮替。</p>
+            <label className="text-sm text-foreground">保留备份数量</label>
+            <Input value={String(backup.rotation_keep || "")} onChange={(event) => setBackupField("rotation_keep", event.target.value)} placeholder="10" />
+            <p className="text-xs text-muted-foreground">成功上传后自动删除更旧的备份。填 `0` 表示不自动轮替。</p>
           </div>
           <div className="space-y-2">
-            <label className="text-sm text-stone-700">加密口令</label>
-            <Input type="password" value={String(backup.passphrase || "")} onChange={(event) => setBackupField("passphrase", event.target.value)} placeholder={backup.encrypt ? "启用加密后必填" : "留空"} className="h-10 rounded-xl border-stone-200 bg-white" />
-            <p className="text-xs text-stone-500">仅在启用加密时使用。请妥善保管，否则无法解密备份内容。</p>
+            <label className="text-sm text-foreground">加密口令</label>
+            <Input type="password" value={String(backup.passphrase || "")} onChange={(event) => setBackupField("passphrase", event.target.value)} placeholder={backup.encrypt ? "启用加密后必填" : "留空"} className="font-mono" />
+            <p className="text-xs text-muted-foreground">仅在启用加密时使用。请妥善保管，否则无法解密备份内容。</p>
           </div>
           </div>
 
-          <div className="space-y-3 rounded-xl border border-stone-200 bg-white px-4 py-4">
+          <div className="space-y-3 border-t border-border pt-6">
           <div>
-            <div className="text-sm font-medium text-stone-800">备份内容</div>
-            <p className="mt-1 text-xs text-stone-500">按组件勾选需要进入备份包的数据。</p>
+            <div className="text-sm font-medium text-foreground">备份内容</div>
+            <p className="mt-1 text-xs text-muted-foreground">按组件勾选需要进入备份包的数据。</p>
           </div>
-          <div className="grid gap-3 md:grid-cols-3">
+          <div className="grid gap-3 lg:grid-cols-3">
             {includeLabels.map((item) => (
-              <label key={item.key} className="flex items-center gap-3 text-sm text-stone-700">
+              <label key={item.key} className="flex items-center gap-3 text-sm text-foreground">
                 <Checkbox
                   checked={Boolean(backup.include[item.key])}
                   onCheckedChange={(checked) => setBackupInclude(item.key, Boolean(checked))}
@@ -321,41 +321,41 @@ export function BackupSettingsCard() {
           </div>
           </div>
 
-          <div className="grid gap-3 rounded-xl border border-stone-200 bg-stone-50 px-4 py-4 text-sm text-stone-600 md:grid-cols-3">
+          <div className="grid gap-3 rounded-2xl bg-surface-sunken/60 px-4 py-4 text-sm text-muted-foreground lg:grid-cols-3">
           <div>
-            <div className="text-xs text-stone-500">最近开始</div>
-            <div className="mt-1 font-medium text-stone-800">{formatDateTime(backupState?.last_started_at)}</div>
+            <div className="text-xs text-muted-foreground">最近开始</div>
+            <div className="mt-1 font-medium text-foreground">{formatDateTime(backupState?.last_started_at)}</div>
           </div>
           <div>
-            <div className="text-xs text-stone-500">最近完成</div>
-            <div className="mt-1 font-medium text-stone-800">{formatDateTime(backupState?.last_finished_at)}</div>
+            <div className="text-xs text-muted-foreground">最近完成</div>
+            <div className="mt-1 font-medium text-foreground">{formatDateTime(backupState?.last_finished_at)}</div>
           </div>
           <div>
-            <div className="text-xs text-stone-500">最近对象</div>
-            <div className="mt-1 break-all font-medium text-stone-800">{backupState?.last_object_key || "—"}</div>
+            <div className="text-xs text-muted-foreground">最近对象</div>
+            <div className="mt-1 break-all font-medium text-foreground">{backupState?.last_object_key || "—"}</div>
           </div>
           {backupState?.last_error ? (
-            <div className="md:col-span-3">
-              <div className="text-xs text-rose-500">最近错误</div>
-              <div className="mt-1 break-all rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-700">{backupState.last_error}</div>
+            <div className="lg:col-span-3">
+              <div className="text-xs text-status-danger-fg">最近错误</div>
+              <div className="mt-1 break-all rounded-xl bg-status-danger-fg/10 px-3 py-2 text-status-danger-fg">{backupState.last_error}</div>
             </div>
           ) : null}
           </div>
 
           <div className="flex flex-wrap justify-end gap-2">
-          <Button type="button" variant="outline" className="h-9 rounded-xl border-stone-200 bg-white px-4 text-stone-700" onClick={() => void testBackup()} disabled={isTestingBackup}>
+          <Button type="button" variant="outline" onClick={() => void testBackup()} disabled={isTestingBackup}>
             {isTestingBackup ? <LoaderCircle className="size-4 animate-spin" /> : <Shield className="size-4" />}
             测试连接
           </Button>
-          <Button type="button" variant="outline" className="h-9 rounded-xl border-stone-200 bg-white px-4 text-stone-700" onClick={() => void loadBackups()} disabled={isLoadingBackups}>
+          <Button type="button" variant="outline" onClick={() => void loadBackups()} disabled={isLoadingBackups}>
             {isLoadingBackups ? <LoaderCircle className="size-4 animate-spin" /> : <RefreshCcw className="size-4" />}
             刷新列表
           </Button>
-          <Button type="button" variant="outline" className="h-9 rounded-xl border-stone-200 bg-white px-4 text-stone-700" onClick={() => void runBackup()} disabled={isRunningBackup || Boolean(backupState?.running)}>
+          <Button type="button" variant="outline" onClick={() => void runBackup()} disabled={isRunningBackup || Boolean(backupState?.running)}>
             {isRunningBackup || backupState?.running ? <LoaderCircle className="size-4 animate-spin" /> : <Play className="size-4" />}
             立即备份
           </Button>
-          <Button className="h-9 rounded-xl bg-stone-950 px-4 text-white hover:bg-stone-800" onClick={() => void saveConfig()} disabled={isSavingConfig}>
+          <Button onClick={() => void saveConfig()} disabled={isSavingConfig}>
             {isSavingConfig ? <LoaderCircle className="size-4 animate-spin" /> : <CloudUpload className="size-4" />}
             保存配置
           </Button>
@@ -364,17 +364,17 @@ export function BackupSettingsCard() {
           <div className="space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <h3 className="text-sm font-medium text-stone-800">历史备份</h3>
-              <p className="text-xs text-stone-500">支持查看对象信息并直接删除远端备份。</p>
+              <h3 className="text-sm font-medium text-foreground">历史备份</h3>
+              <p className="text-xs text-muted-foreground">支持查看对象信息并直接删除远端备份。</p>
             </div>
           </div>
 
           {isLoadingBackups ? (
             <div className="flex items-center justify-center py-10">
-              <LoaderCircle className="size-5 animate-spin text-stone-400" />
+              <LoaderCircle className="size-5 animate-spin text-subtle-foreground" />
             </div>
           ) : backups.length === 0 ? (
-            <div className="rounded-xl bg-stone-50 px-6 py-10 text-center text-sm text-stone-500">
+            <div className="rounded-2xl bg-surface-sunken/55 px-6 py-10 text-center text-sm text-muted-foreground">
               暂无远端备份记录。保存配置并执行一次手动备份后会出现在这里。
             </div>
           ) : (
@@ -382,13 +382,13 @@ export function BackupSettingsCard() {
               {backups.map((item) => {
                 const isDeleting = deletingBackupKey === item.key;
                 return (
-                  <div key={item.key} className="flex flex-col gap-3 rounded-xl border border-stone-200 bg-white px-4 py-4 md:flex-row md:items-center md:justify-between">
+                  <div key={item.key} className="flex min-w-0 flex-col gap-3 border-t border-border py-4 lg:flex-row lg:items-center lg:justify-between">
                     <div className="min-w-0 space-y-2">
                       <div className="flex flex-wrap items-center gap-2">
-                        <div className="break-all text-sm font-medium text-stone-800">{item.name}</div>
-                        {item.encrypted ? <Badge variant="secondary" className="rounded-md">已加密</Badge> : null}
+                        <div className="break-all text-sm font-medium text-foreground">{item.name}</div>
+                        {item.encrypted ? <Badge variant="secondary" className="rounded-full">已加密</Badge> : null}
                       </div>
-                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-stone-500">
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
                         <span>大小 {formatBytes(item.size)}</span>
                         <span>更新时间 {formatDateTime(item.updated_at)}</span>
                         <span className="break-all">对象 key {item.key}</span>
@@ -399,20 +399,19 @@ export function BackupSettingsCard() {
                       <Button
                         type="button"
                         variant="outline"
-                        className="h-9 rounded-xl border-stone-200 bg-white px-4 text-stone-700"
                         onClick={() => void handleDownload(item.key, item.name)}
                       >
                         <Download className="size-4" />
                         下载
                       </Button>
-                      <Button type="button" variant="outline" className="h-9 rounded-xl border-stone-200 bg-white px-4 text-stone-700" onClick={() => void handleOpenDetail(item.key)}>
+                      <Button type="button" variant="outline" onClick={() => void handleOpenDetail(item.key)}>
                         <Eye className="size-4" />
                         查看详情
                       </Button>
                       <Button
                         type="button"
                         variant="outline"
-                        className="h-9 rounded-xl border-rose-200 bg-white px-4 text-rose-700"
+                        className="border-transparent bg-status-danger-fg/10 text-status-danger-fg"
                         onClick={() => void removeBackup(item.key)}
                         disabled={isDeleting}
                       >
@@ -430,51 +429,51 @@ export function BackupSettingsCard() {
       </Card>
 
       <Dialog open={detailOpen} onOpenChange={setDetailOpen}>
-        <DialogContent className="flex max-h-[85vh] max-w-3xl flex-col overflow-hidden rounded-2xl border-white/80 bg-white">
-          <DialogHeader className="shrink-0 border-b border-stone-200 pb-3">
+        <DialogContent className="flex max-h-[85dvh] w-[min(92vw,768px)] flex-col gap-5 overflow-hidden">
+          <DialogHeader className="shrink-0 border-b border-border pb-3">
             <DialogTitle>备份详情</DialogTitle>
           </DialogHeader>
           <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
             {detailLoading ? (
               <div className="flex items-center justify-center py-16">
-                <LoaderCircle className="size-5 animate-spin text-stone-400" />
+                <LoaderCircle className="size-5 animate-spin text-subtle-foreground" />
               </div>
             ) : !detail ? (
-              <div className="rounded-xl bg-stone-50 px-6 py-10 text-center text-sm text-stone-500">
+              <div className="rounded-2xl bg-surface-sunken/55 px-6 py-10 text-center text-sm text-muted-foreground">
                 暂时无法读取备份详情；如果这是加密备份，请确认当前已填写正确的加密口令并先保存配置。
               </div>
             ) : (
               <>
-                <div className="grid gap-3 rounded-xl border border-stone-200 bg-stone-50 px-4 py-4 text-sm text-stone-600 md:grid-cols-2">
+                <div className="grid gap-3 rounded-2xl bg-surface-sunken/60 px-4 py-4 text-sm text-muted-foreground lg:grid-cols-2">
                   <div>
-                    <div className="text-xs text-stone-500">对象名称</div>
-                    <div className="mt-1 break-all font-medium text-stone-800">{detail.name}</div>
+                    <div className="text-xs text-muted-foreground">对象名称</div>
+                    <div className="mt-1 break-all font-medium text-foreground">{detail.name}</div>
                   </div>
                   <div>
-                    <div className="text-xs text-stone-500">创建时间</div>
-                    <div className="mt-1 font-medium text-stone-800">{formatDateTime(detail.created_at)}</div>
+                    <div className="text-xs text-muted-foreground">创建时间</div>
+                    <div className="mt-1 font-medium text-foreground">{formatDateTime(detail.created_at)}</div>
                   </div>
                   <div>
-                    <div className="text-xs text-stone-500">触发方式</div>
-                    <div className="mt-1 font-medium text-stone-800">{detail.trigger || "—"}</div>
+                    <div className="text-xs text-muted-foreground">触发方式</div>
+                    <div className="mt-1 font-medium text-foreground">{detail.trigger || "—"}</div>
                   </div>
                   <div>
-                    <div className="text-xs text-stone-500">应用版本</div>
-                    <div className="mt-1 font-medium text-stone-800">{detail.app_version || "—"}</div>
+                    <div className="text-xs text-muted-foreground">应用版本</div>
+                    <div className="mt-1 font-medium text-foreground">{detail.app_version || "—"}</div>
                   </div>
-                  <div className="md:col-span-2">
-                    <div className="text-xs text-stone-500">存储后端</div>
-                    <pre className="mt-1 overflow-x-auto rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs text-stone-700">{JSON.stringify(detail.storage_backend || {}, null, 2)}</pre>
+                  <div className="lg:col-span-2">
+                    <div className="text-xs text-muted-foreground">存储后端</div>
+                    <pre className="mt-1 overflow-x-auto rounded-xl bg-surface p-3 font-mono text-xs text-foreground">{JSON.stringify(detail.storage_backend || {}, null, 2)}</pre>
                   </div>
                 </div>
 
                 <div className="space-y-3">
-                  <h4 className="text-sm font-medium text-stone-800">文件内容</h4>
+                  <h4 className="text-sm font-medium text-foreground">文件内容</h4>
                   <div className="space-y-2">
                     {detail.files.map((item) => (
-                      <div key={item.name} className="rounded-xl border border-stone-200 bg-white px-4 py-3 text-sm">
-                        <div className="break-all font-medium text-stone-800">{item.name}</div>
-                        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-stone-500">
+                      <div key={item.name} className="border-t border-border py-3 text-sm">
+                        <div className="break-all font-medium text-foreground">{item.name}</div>
+                        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
                           <span>{item.exists ? "已包含" : "缺失"}</span>
                           <span>大小 {formatBytes(item.size)}</span>
                           <span>{item.content_type || "application/octet-stream"}</span>
@@ -486,12 +485,12 @@ export function BackupSettingsCard() {
                 </div>
 
                 <div className="space-y-3">
-                  <h4 className="text-sm font-medium text-stone-800">快照内容</h4>
-                  <div className="grid gap-3 md:grid-cols-2">
+                  <h4 className="text-sm font-medium text-foreground">快照内容</h4>
+                  <div className="grid gap-3 lg:grid-cols-2">
                     {detail.snapshots.map((item) => (
-                      <div key={item.name} className="rounded-xl border border-stone-200 bg-white px-4 py-3 text-sm">
-                        <div className="font-medium text-stone-800">{item.name}</div>
-                        <div className="mt-2 text-xs text-stone-500">记录数 {item.count}</div>
+                      <div key={item.name} className="border-t border-border py-3 text-sm">
+                        <div className="font-medium text-foreground">{item.name}</div>
+                        <div className="mt-2 text-xs text-muted-foreground">记录数 {item.count}</div>
                       </div>
                     ))}
                   </div>

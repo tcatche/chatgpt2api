@@ -211,8 +211,8 @@ export function ImageDrawingDialog({ mode, open, source, onOpenChange, onApply }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[92dvh] w-[min(94vw,920px)] max-w-none flex-col overflow-hidden rounded-2xl p-0">
-        <DialogHeader className="border-b border-stone-100 px-5 py-4">
+      <DialogContent className="flex max-h-[92dvh] w-[min(94vw,920px)] max-w-none flex-col gap-0 overflow-hidden rounded-[24px] bg-surface-elevated p-0">
+        <DialogHeader className="border-b border-border pr-12 pl-5 py-4">
           <DialogTitle>{mode === "annotate" ? "标注要修改的区域" : "绘制草图"}</DialogTitle>
           <DialogDescription>
             {mode === "annotate"
@@ -221,8 +221,8 @@ export function ImageDrawingDialog({ mode, open, source, onOpenChange, onApply }
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto bg-stone-100 p-4 sm:p-6">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto bg-surface-sunken/60 p-4 sm:p-6">
+          <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-surface p-2 shadow-xs">
             <Button type="button" size="sm" variant={tool === "draw" ? "default" : "outline"} onClick={() => setTool("draw")}>
               <Pencil className="size-4" />
               {mode === "annotate" ? "标记" : "画笔"}
@@ -235,10 +235,11 @@ export function ImageDrawingDialog({ mode, open, source, onOpenChange, onApply }
               <RotateCcw className="size-4" />
               清空
             </Button>
-            <label className="ml-auto flex items-center gap-2 text-xs text-stone-600">
+            <label className="ml-auto flex items-center gap-2 pr-2 text-xs text-muted-foreground">
               笔刷
               <input
                 type="range"
+                className="accent-primary"
                 min={mode === "annotate" ? 16 : 4}
                 max={mode === "annotate" ? 180 : 64}
                 value={brushSize}
@@ -249,7 +250,7 @@ export function ImageDrawingDialog({ mode, open, source, onOpenChange, onApply }
 
           <div
             className={cn(
-              "relative mx-auto w-full max-w-[760px] overflow-hidden border border-stone-200 bg-white shadow-sm",
+              "relative mx-auto w-full max-w-[760px] shrink-0 overflow-hidden border border-border bg-surface shadow-none",
               mode === "sketch" && "aspect-square",
             )}
             style={mode === "annotate" ? { aspectRatio: `${dimensions.width} / ${dimensions.height}` } : undefined}
@@ -280,7 +281,7 @@ export function ImageDrawingDialog({ mode, open, source, onOpenChange, onApply }
           </div>
         </div>
 
-        <DialogFooter className="border-t border-stone-100 px-5 py-4">
+        <DialogFooter className="border-t border-border bg-surface-elevated px-5 py-4">
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
           <Button type="button" onClick={() => void handleApply()} disabled={isApplying}>
             {isApplying ? "处理中…" : mode === "annotate" ? "应用标注" : "使用草图"}

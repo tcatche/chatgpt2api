@@ -2,17 +2,35 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { LoaderCircle, LockKeyhole } from "lucide-react";
+import { ArrowRight, LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { BrandMark } from "@/components/shell/app-rail";
 import { Input } from "@/components/ui/input";
 import { HeaderActions } from "@/components/header-actions";
 import { login } from "@/lib/api";
 import { invalidateValidatedAuthSession } from "@/lib/auth-session";
 import { useRedirectIfAuthenticated } from "@/lib/use-auth-guard";
 import { getDefaultRouteForRole, setStoredAuthSession } from "@/store/auth";
+
+function ApertureMark() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 64 64" className="size-16 text-focus-accent">
+      <defs>
+        <linearGradient id="aperture-blade" x1="0" y1="0" x2="1" y2="1">
+          <stop stopColor="currentColor" stopOpacity=".48" />
+          <stop offset="1" stopColor="currentColor" />
+        </linearGradient>
+      </defs>
+      <circle cx="32" cy="32" r="32" fill="currentColor" fillOpacity=".08" />
+      {[0, 60, 120, 180, 240, 300].map((angle) => (
+        <path key={angle} transform={`rotate(${angle} 32 32)`} fill="url(#aperture-blade)"
+          d="M28.5 22.5 36.6 8.4A24 24 0 0 1 54 22.5Z" />
+      ))}
+    </svg>
+  );
+}
 
 export default function LoginPage() {
   const router = useRouter();
@@ -23,7 +41,7 @@ export default function LoginPage() {
   const handleLogin = async () => {
     const normalizedAuthKey = authKey.trim();
     if (!normalizedAuthKey) {
-      toast.error("请输入 密钥");
+      toast.error("请输入密钥");
       return;
     }
 
@@ -47,57 +65,35 @@ export default function LoginPage() {
   };
 
   if (isCheckingAuth) {
-    return (
-      <div className="grid min-h-[calc(100vh-1rem)] w-full place-items-center px-4 py-6">
-        <LoaderCircle className="size-5 animate-spin text-stone-400" />
-      </div>
-    );
+    return <div className="grid min-h-dvh place-items-center bg-canvas"><LoaderCircle className="size-5 animate-spin text-muted-foreground" /></div>;
   }
 
   return (
-    <div className="grid min-h-[calc(100vh-1rem)] w-full place-items-center px-4 py-6">
-      <HeaderActions className="fixed top-4 right-4 z-10" />
-      <Card className="w-full max-w-[505px] rounded-[30px] border-white/80 bg-white/95 shadow-[0_28px_90px_rgba(28,25,23,0.10)]">
-        <CardContent className="space-y-7 p-6 sm:p-8">
-          <div className="space-y-4 text-center">
-            <div className="mx-auto inline-flex size-14 items-center justify-center rounded-[18px] bg-stone-950 text-white shadow-sm">
-              <LockKeyhole className="size-5" />
-            </div>
-            <div className="space-y-2">
-              <h1 className="text-3xl font-semibold tracking-tight text-stone-950">欢迎回来</h1>
-              <p className="text-sm leading-6 text-stone-500">输入密钥后继续使用账号管理和图片生成功能。</p>
-            </div>
+    <div className="flex min-h-dvh flex-col bg-canvas bg-[image:var(--ambient-glow)] bg-no-repeat pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+      <header className="mx-auto flex w-full max-w-[1280px] items-center justify-between gap-2 px-6 py-5">
+        <div className="flex items-center gap-2 text-[15px] font-semibold tracking-tight"><BrandMark />ChatGPT2API</div>
+        <HeaderActions showGithubText={false} />
+      </header>
+      <section className="flex flex-1 flex-col items-center justify-center px-5 pb-16">
+        <ApertureMark />
+        <h1 className="apple-title mt-5 text-center text-[32px] leading-[1.1] font-semibold sm:text-[42px]">ChatGPT2API</h1>
+        <p className="mt-3 text-center text-[15px] text-muted-foreground">使用管理员或用户密钥进入工作室。</p>
+        <form className="bento-card mt-8 w-full max-w-[400px] space-y-5 p-6 sm:p-7" onSubmit={(event) => {
+          event.preventDefault();
+          if (!isSubmitting) void handleLogin();
+        }}>
+          <div className="space-y-2">
+            <label htmlFor="auth-key" className="text-sm font-medium">密钥</label>
+            <Input id="auth-key" type="password" autoComplete="current-password"
+              value={authKey} onChange={(event) => setAuthKey(event.target.value)}
+              placeholder="请输入密钥" className="h-11 rounded-xl bg-surface-sunken/65 font-mono text-base sm:text-sm" />
           </div>
-
-          <div className="space-y-3">
-            <label htmlFor="auth-key" className="block text-sm font-medium text-stone-700">
-              密钥
-            </label>
-            <Input
-              id="auth-key"
-              type="password"
-              value={authKey}
-              onChange={(event) => setAuthKey(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  void handleLogin();
-                }
-              }}
-              placeholder="请输入密钥"
-              className="h-13 rounded-2xl border-stone-200 bg-white px-4"
-            />
-          </div>
-
-          <Button
-            className="h-13 w-full rounded-2xl bg-stone-950 text-white hover:bg-stone-800"
-            onClick={() => void handleLogin()}
-            disabled={isSubmitting}
-          >
-            {isSubmitting ? <LoaderCircle className="size-4 animate-spin" /> : null}
-            登录
+          <Button type="submit" className="h-11 w-full" disabled={isSubmitting}>
+            进入工作室
+            {isSubmitting ? <LoaderCircle className="size-4 animate-spin" /> : <ArrowRight />}
           </Button>
-        </CardContent>
-      </Card>
+        </form>
+      </section>
     </div>
   );
 }

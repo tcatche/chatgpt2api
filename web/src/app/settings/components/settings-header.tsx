@@ -1,12 +1,8 @@
-"use client";
-
 export function SettingsHeader() {
   return (
-    <section className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-      <div className="space-y-1">
-        <div className="text-xs font-semibold tracking-[0.18em] text-stone-500 uppercase">Settings</div>
-        <h1 className="text-2xl font-semibold tracking-tight">设置</h1>
-      </div>
-    </section>
+    <header className="mb-7">
+      <h1 className="apple-title text-[28px] leading-[1.12] font-semibold sm:text-[36px]">系统设置</h1>
+      <p className="mt-2 text-sm text-muted-foreground">管理密钥、模型参数、代理通道、图床存储与自动备份</p>
+    </header>
   );
 }

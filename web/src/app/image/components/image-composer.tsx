@@ -1,17 +1,30 @@
 "use client";
+import Link from "next/link";
+import { WorkspaceMenu } from "@/components/shell/mobile-tab-bar";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
+import { Images, ListOrdered } from "lucide-react";
 import { ArrowUp, Brush, ChevronDown, ImagePlus, Info, Plus, RectangleHorizontal, RectangleVertical, Square, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type RefObject } from "react";
 
 import { ImageLightbox } from "@/components/image-lightbox";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import type { ImageModel } from "@/lib/api";
 import type { StoredReferenceImage } from "@/store/image-conversations";
 import { cn } from "@/lib/utils";
 
+export function splitBatchPrompts(value: string) {
+  return value.split(/[|]{3,}|｜{3,}/).map((item) => item.trim()).filter(Boolean);
+}
+
 type ImageComposerProps = {
+  isAdmin: boolean;
+  editing: boolean;
+  onEditingChange: (value: boolean) => void;
+  onExpand: () => void;
   prompt: string;
   imageCount: string;
   imageRatio: string;
@@ -99,6 +112,7 @@ function clampComposerHeight(value: number) {
 }
 
 export function ImageComposer({
+  isAdmin, editing: isMobileExpanded, onEditingChange: setIsMobileExpanded, onExpand,
   prompt,
   imageCount,
   imageRatio,
@@ -130,11 +144,15 @@ export function ImageComposer({
   const [lightboxIndex, setLightboxIndex] = useState(0);
   const [isSizeMenuOpen, setIsSizeMenuOpen] = useState(false);
   const [isDraggingImage, setIsDraggingImage] = useState(false);
-  const [isMobileExpanded, setIsMobileExpanded] = useState(false);
-  const [sizeMenuPos, setSizeMenuPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+  const [batchOpen, setBatchOpen] = useState(false);
+  const prompts = useMemo(() => splitBatchPrompts(prompt), [prompt]);
   const composerCardRef = useRef<HTMLDivElement>(null);
-  const sizeMenuRef = useRef<HTMLDivElement>(null);
-  const sizeMenuBtnRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const desktop = window.matchMedia("(min-width: 640px)");
+    const sync = () => setIsMobileExpanded(!desktop.matches && document.activeElement === textareaRef.current);
+    desktop.addEventListener("change", sync);
+    return () => desktop.removeEventListener("change", sync);
+  }, [setIsMobileExpanded, textareaRef]);
   const [textareaHeight, setTextareaHeight] = useState<number>(() => {
     if (typeof window === "undefined") {
       return COMPOSER_MIN_HEIGHT;
@@ -176,27 +194,6 @@ export function ImageComposer({
     }
   }, [imageQuality, onImageQualityChange, supportsExtendedQuality]);
 
-  useEffect(() => {
-    if (!isSizeMenuOpen) {
-      return;
-    }
-    const handlePointerDown = (event: MouseEvent) => {
-      const target = event.target;
-      if (
-        target instanceof Element &&
-        target.closest('[data-slot="select-content"], [data-slot="select-trigger"]')
-      ) {
-        return;
-      }
-      if (!sizeMenuRef.current?.contains(target as Node)) {
-        setIsSizeMenuOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", handlePointerDown);
-    return () => {
-      window.removeEventListener("mousedown", handlePointerDown);
-    };
-  }, [isSizeMenuOpen]);
 
   const handleTextareaPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const imageFiles = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/"));
@@ -315,7 +312,6 @@ export function ImageComposer({
       }
       if (
         composerCardRef.current?.contains(target) ||
-        sizeMenuRef.current?.contains(target) ||
         target.closest('[data-radix-popper-content-wrapper], [role="dialog"], [data-slot="select-content"], [data-slot="select-trigger"]')
       ) {
         return;
@@ -328,7 +324,7 @@ export function ImageComposer({
     return () => {
       window.removeEventListener("pointerdown", handleOutsidePointerDown, true);
     };
-  }, [isMobileExpanded, textareaRef]);
+  }, [isMobileExpanded, textareaRef, setIsMobileExpanded]);
 
   const showMobileExpanded = isMobileExpanded || isSizeMenuOpen || isDraggingImage;
   const attachmentCount = referenceImages.length + maskImages.length;
@@ -340,19 +336,40 @@ export function ImageComposer({
   };
 
   return (
-    <div className="shrink-0 flex justify-center px-1.5 sm:px-0">
-      <div ref={composerCardRef} style={{ width: "min(980px, 100%)" }}>
-        <p className="mb-1 hidden px-2 text-[11px] leading-5 text-stone-400 dark:text-stone-500 sm:block">
-          提示：用 <span className="font-mono text-stone-600 dark:text-stone-300">|||</span> 分隔提示词，可一次生成多个任务
-        </p>
+    <div className="relative flex shrink-0 justify-center sm:px-4 sm:pb-4">
+      {!showMobileExpanded && (
+        <div className="apple-nav flex h-[calc(58px+env(safe-area-inset-bottom))] w-full min-w-0 items-center gap-2 border-t border-b-0 border-border px-3 pb-[env(safe-area-inset-bottom)] whitespace-nowrap sm:hidden">
+          {isAdmin && <WorkspaceMenu creation />}
+          <button onClick={onExpand} className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-full bg-surface-sunken/80 px-4 text-left text-sm transition-colors hover:bg-surface-sunken">
+            {attachmentCount ? <img alt="草稿参考图" src={lightboxImages[0].src} className="size-7 shrink-0 rounded-lg object-cover" /> : <Plus className="size-4 shrink-0" />}
+            <span className={cn("truncate", !prompt && "text-muted-foreground")}>
+              {prompts.length > 1 ? `已输 ${prompts.length} 条` : prompt || (attachmentCount ? `已附 ${attachmentCount} 张图` : "描述画面")}
+            </span>
+          </button>
+          {isAdmin && (
+            <Link href="/image-manager" className="flex w-11 flex-col items-center gap-1 text-xs text-muted-foreground"><Images className="size-5" />图库</Link>
+          )}
+        </div>
+      )}
+      <Dialog open={batchOpen} onOpenChange={setBatchOpen}>
+        <DialogContent className="flex max-h-[88dvh] w-[min(92vw,896px)] flex-col gap-3">
+          <DialogHeader><DialogTitle>批量编辑 · {prompts.length} 条</DialogTitle></DialogHeader>
+          <div className="grid min-h-0 gap-3 sm:grid-cols-2">
+            <Textarea aria-label="批量提示词" placeholder="用 ||| 分隔每条提示词" className="h-[30dvh] resize-none overflow-y-auto text-base sm:h-[54dvh]" value={prompt} onChange={(e) => onPromptChange(e.target.value)} />
+            <ol className="max-h-[25dvh] space-y-2 overflow-y-auto rounded-2xl bg-surface-sunken/60 p-3 text-sm sm:max-h-[54dvh]">
+              {prompts.map((item, index) => <li key={index} className="flex gap-2 whitespace-pre-wrap [overflow-wrap:anywhere]"><span className="font-mono text-muted-foreground">{index + 1}.</span>{item}</li>)}
+            </ol>
+          </div>
+          <div className="flex justify-between">
+            <Button variant="outline" onClick={() => onPromptChange(prompt.split(/\r?\n/).filter((line) => line.trim()).join("\n"))}>清理空行</Button>
+            <Button onClick={() => setBatchOpen(false)}>完成</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+      <div ref={composerCardRef} className={cn("liquid-dock relative w-full min-w-0 max-w-[840px] rounded-[26px] p-3.5 max-sm:mb-[env(safe-area-inset-bottom)] sm:block sm:p-4", !showMobileExpanded && "hidden")}>
 
         {referenceImages.length > 0 ? (
-          <div
-            className={cn(
-              "mb-1.5 gap-2 overflow-x-auto px-1 pb-1 sm:mb-3 sm:flex sm:flex-wrap sm:overflow-visible sm:pb-0",
-              showMobileExpanded ? "flex" : "hidden",
-            )}
-          >
+          <div className="hide-scrollbar flex gap-2 overflow-x-auto px-1 pt-1.5 pb-2">
             {referenceImages.map((image, index) => (
               <div key={`${image.name}-${index}`} className="relative size-14 shrink-0 sm:size-16">
                 <button
@@ -361,7 +378,7 @@ export function ImageComposer({
                     setLightboxIndex(index);
                     setLightboxOpen(true);
                   }}
-                  className="group size-14 overflow-hidden rounded-2xl border border-stone-200 bg-stone-50 transition hover:border-stone-300 sm:size-16"
+                  className="group size-14 overflow-hidden rounded-xl border border-border bg-surface-sunken transition-colors hover:border-border-strong sm:size-16"
                   aria-label={`预览参考图 ${image.name || index + 1}`}
                 >
                   <img
@@ -376,7 +393,7 @@ export function ImageComposer({
                     event.stopPropagation();
                     onRemoveReferenceImage(index);
                   }}
-                  className="absolute -right-1 -top-1 inline-flex size-5 items-center justify-center rounded-full border border-stone-200 bg-white text-stone-500 transition hover:border-stone-300 hover:text-stone-800"
+                  className="absolute -right-1 -top-1 inline-flex size-5 items-center justify-center rounded-full border border-border bg-surface text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground"
                   aria-label={`移除参考图 ${image.name || index + 1}`}
                 >
                   <X className="size-3" />
@@ -391,29 +408,22 @@ export function ImageComposer({
                   setLightboxIndex(referenceImages.length + index);
                   setLightboxOpen(true);
                 }}
-                className="relative size-14 shrink-0 overflow-hidden rounded-2xl border border-stone-300 bg-stone-300 sm:size-16"
+                className="relative size-14 shrink-0 overflow-hidden rounded-xl border border-border-strong bg-border-strong sm:size-16"
                 aria-label={`预览标注遮罩 ${index + 1}（透明区域将重绘）`}
                 title="标注遮罩：透明区域将重绘"
               >
                 <img src={mask.url || mask.dataUrl || ""} alt={`标注遮罩 ${index + 1}`} className="h-full w-full object-contain" />
-                <span className="absolute inset-x-0 bottom-0 bg-stone-900/75 py-0.5 text-center text-[10px] text-white">遮罩</span>
+                <span className="absolute inset-x-0 bottom-0 bg-black/75 py-0.5 text-center text-xs text-white">遮罩</span>
               </button>
             ))}
           </div>
         ) : null}
 
         <div
-          className={cn(
-            "overflow-hidden border border-stone-200 bg-white shadow-[0_14px_60px_-42px_rgba(15,23,42,0.45)] transition dark:border-white/10 dark:bg-stone-950/80 sm:rounded-[32px] sm:shadow-none",
-            showMobileExpanded ? "rounded-[22px]" : "rounded-full",
-            isDraggingImage && "border-stone-900 bg-stone-50",
-          )}
+          className={cn(isDraggingImage && "ring-2 ring-focus-accent")}
         >
           <div
-            className={cn(
-              "relative cursor-text",
-              !showMobileExpanded && "flex items-center gap-1.5 px-2 py-1.5 sm:block sm:p-0",
-            )}
+            className="relative cursor-text focus-within:rounded-2xl focus-within:ring-1 focus-within:ring-focus-accent"
             onDragEnter={handleComposerDragEnter}
             onDragOver={handleComposerDragOver}
             onDragLeave={handleComposerDragLeave}
@@ -429,33 +439,11 @@ export function ImageComposer({
               onOpenChange={setLightboxOpen}
               onIndexChange={setLightboxIndex}
             />
-            {!showMobileExpanded ? (
-              <div
-                className="flex shrink-0 items-center gap-1 sm:hidden"
-                onClick={(event) => event.stopPropagation()}
-              >
-                <button
-                  type="button"
-                  onClick={() => setIsMobileExpanded(true)}
-                  className="relative inline-flex size-7 items-center justify-center rounded-full border border-stone-200 bg-white text-stone-600 transition active:bg-stone-100 dark:border-white/10 dark:bg-white/10 dark:text-stone-200"
-                  aria-label="展开工具栏"
-                  title="展开参考图与参数设置"
-                >
-                  <Plus className="size-3.5" />
-                  {attachmentCount > 0 ? (
-                    <span className="absolute -right-1 -top-1 inline-flex min-w-4 items-center justify-center rounded-full bg-stone-900 px-1 text-[9px] font-semibold leading-4 text-white dark:bg-white dark:text-stone-950">
-                      {attachmentCount}
-                    </span>
-                  ) : null}
-                </button>
-                {conversationToolbar}
-              </div>
-            ) : null}
             <Textarea
               ref={textareaRef}
               rows={1}
               value={prompt}
-              onFocus={() => setIsMobileExpanded(true)}
+              onFocus={() => { if (window.innerWidth < 640) setIsMobileExpanded(true); }}
               onChange={(event) => onPromptChange(event.target.value)}
               onPaste={handleTextareaPaste}
               placeholder={
@@ -466,35 +454,15 @@ export function ImageComposer({
                     : "输入画面描述…"
               }
               onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                 if (event.key === "Enter" && !event.shiftKey) {
                   event.preventDefault();
                   handleComposerSubmit();
                 }
               }}
               style={{ "--composer-h": `${textareaHeight}px` } as CSSProperties}
-              className={cn(
-                "resize-none border-0 bg-transparent text-stone-900 shadow-none placeholder:text-stone-400 focus-visible:ring-0 dark:text-stone-100 dark:placeholder:text-stone-500 sm:h-[var(--composer-h)] sm:rounded-[32px] sm:px-5 sm:pt-4 sm:pb-14 sm:text-[15px] sm:leading-7",
-                showMobileExpanded
-                  ? "h-24 rounded-[22px] px-3.5 pt-2.5 pb-2 text-[15px] leading-6"
-                  : "h-8 min-h-0 flex-1 overflow-hidden px-1.5 py-1.5 text-sm leading-5 sm:flex-none",
-              )}
+              className="h-24 min-h-0 resize-none border-0 bg-transparent px-1 pt-2 text-base leading-6 shadow-none focus-visible:ring-0 sm:h-[var(--composer-h)] sm:max-h-[50dvh] sm:text-[15px] md:text-[15px]"
             />
-            {!showMobileExpanded ? (
-              <div
-                className="flex shrink-0 items-center gap-1.5 sm:hidden"
-                onClick={(event) => event.stopPropagation()}
-              >
-                <button
-                  type="button"
-                  onClick={handleComposerSubmit}
-                  disabled={!prompt.trim()}
-                  className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-stone-950 text-white transition disabled:cursor-not-allowed disabled:bg-stone-300"
-                  aria-label={referenceImages.length > 0 ? "编辑图片" : "生成图片"}
-                >
-                  <ArrowUp className="size-3.5" />
-                </button>
-              </div>
-            ) : null}
             {/* 拖动手柄：仅桌面端展示，移动端通过折叠/展开释放空间 */}
             <div
               role="separator"
@@ -502,13 +470,13 @@ export function ImageComposer({
               aria-label="拖动调整输入框高度"
               onMouseDown={handleResizeStart}
               onTouchStart={handleResizeStart}
-              className="group relative z-30 hidden h-4 w-full cursor-ns-resize items-center justify-center touch-none sm:absolute sm:inset-x-0 sm:bottom-[3.25rem] sm:flex"
+              className="group relative z-30 hidden h-4 w-full cursor-ns-resize items-center justify-center touch-none sm:absolute sm:inset-x-0 sm:top-0 sm:flex"
             >
-              <span className="h-1 w-10 rounded-full bg-stone-200 transition group-hover:bg-stone-400 group-active:bg-stone-400" />
+              <span className="h-1 w-10 rounded-full bg-accent transition-colors group-hover:bg-border-strong group-active:bg-border-strong" />
             </div>
             {isDraggingImage ? (
-              <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-[22px] border-2 border-dashed border-stone-900 bg-white/85 text-sm font-medium text-stone-900 backdrop-blur-[1px] sm:rounded-[32px]">
-                <div className="flex items-center gap-2 rounded-full bg-stone-950 px-4 py-2 text-white shadow-lg">
+              <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl border-2 border-dashed border-focus-accent bg-surface text-sm font-medium text-foreground backdrop-blur-[1px] sm:rounded-2xl">
+                <div className="flex items-center gap-2 rounded-full bg-primary px-4 py-2 text-primary-foreground shadow-float">
                   <ImagePlus className="size-4" />
                   <span>松开以上传参考图</span>
                 </div>
@@ -516,16 +484,13 @@ export function ImageComposer({
             ) : null}
 
             <div
-              className={cn(
-                "rounded-b-[22px] border-t border-stone-100 bg-white px-2.5 pb-2 pt-1.5 dark:border-white/10 dark:bg-stone-950/95 sm:absolute sm:inset-x-0 sm:bottom-0 sm:block sm:rounded-b-none sm:border-t-0 sm:bg-gradient-to-t sm:from-white sm:via-white/95 sm:to-transparent sm:px-5 sm:pb-2.5 sm:pt-3 sm:dark:from-stone-950 sm:dark:via-stone-950/95 sm:dark:to-stone-950/0",
-                !showMobileExpanded && "hidden",
-              )}
+              className="pt-2"
               onClick={(event) => event.stopPropagation()}
             >
-              <div className="flex items-center justify-between gap-1.5 sm:items-end sm:gap-2.5">
+              <div className="flex items-center justify-between gap-1.5 sm:gap-2.5">
                 <div className="hide-scrollbar flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto sm:gap-2">
                   <label
-                    className="order-0 relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-1 overflow-hidden rounded-full border border-stone-200 bg-white px-2 py-1 text-[10px] font-medium text-stone-600 shadow-none transition hover:bg-stone-50 sm:gap-1.5 sm:px-2.5 sm:py-1.5 sm:text-[11px]"
+                    className="relative inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 overflow-hidden rounded-full bg-surface-sunken/80 px-3 text-xs transition-colors hover:bg-surface-sunken focus-within:ring-2 focus-within:ring-focus-accent"
                     aria-label={referenceImages.length > 0 ? "添加参考图" : "上传"}
                   >
                     <input
@@ -540,88 +505,58 @@ export function ImageComposer({
                       }}
                     />
                     <ImagePlus className="pointer-events-none size-3 sm:size-3.5" />
-                    <span className="pointer-events-none hidden sm:inline">{referenceImages.length > 0 ? "添加参考图" : "上传"}</span>
+                    <span className="hidden sm:inline">参考图</span>
                   </label>
                   <Button
                     type="button"
-                    variant="outline"
-                    className="order-1 h-auto shrink-0 gap-1 rounded-full border-stone-200 bg-white px-2 py-1 text-[10px] font-medium text-stone-600 shadow-none hover:bg-stone-50 sm:gap-1.5 sm:px-2.5 sm:py-1.5 sm:text-[11px]"
+                    variant="secondary"
+                    className="h-8 gap-1.5 rounded-full bg-surface-sunken/80 px-3 text-xs hover:bg-surface-sunken"
                     onClick={onOpenSketch}
                     aria-label="绘制草图"
                   >
                     <Brush className="size-3 sm:size-3.5" />
                     <span className="hidden sm:inline">草图</span>
                   </Button>
-                  <span className="order-3 flex items-center gap-1.5">{conversationToolbar}</span>
-                  <div className="order-2 relative flex h-7 min-w-0 shrink items-center rounded-full bg-transparent text-[11px] sm:h-auto sm:shrink-0 sm:text-xs">
-                    <button
-                      ref={sizeMenuBtnRef}
-                      type="button"
-                      className="inline-flex h-7 w-fit max-w-[calc(100vw-12rem)] items-center justify-between gap-1.5 rounded-full bg-stone-100 px-2.5 text-left text-[11px] font-semibold text-stone-900 sm:h-8 sm:max-w-none sm:px-3 sm:text-xs"
-                      onClick={() => {
-                        if (!isSizeMenuOpen && sizeMenuBtnRef.current) {
-                          const rect = sizeMenuBtnRef.current.getBoundingClientRect();
-                          const menuWidth = Math.min(460, window.innerWidth - 32);
-                          setSizeMenuPos({ top: rect.top - 8, left: Math.max(16, Math.min(rect.left, window.innerWidth - menuWidth - 16)) });
-                        }
-                        setIsSizeMenuOpen((open) => !open);
-                      }}
-                    >
-                      <span className="truncate">{imageSizeLabel}</span>
-                      <ChevronDown className={cn("size-4 shrink-0 opacity-60 transition", isSizeMenuOpen && "rotate-180")} />
-                    </button>
-                    {isSizeMenuOpen ? (
-                      <div
-                        ref={sizeMenuRef}
-                        className="fixed z-[80] max-h-[62dvh] overflow-y-auto rounded-[24px] border border-stone-200/70 bg-white p-4 shadow-[0_30px_90px_-34px_rgba(15,23,42,0.42)] sm:max-h-none sm:overflow-visible"
-                        style={{
-                          top: sizeMenuPos.top,
-                          left: sizeMenuPos.left,
-                          transform: "translateY(-100%)",
-                          width: "min(460px, calc(100vw - 2rem))",
-                        }}
-                      >
-                        <h3 className="mb-3 text-base font-semibold text-stone-950">图像设置</h3>
+                  <Popover open={isSizeMenuOpen} onOpenChange={setIsSizeMenuOpen}>
+                    <PopoverTrigger title={selectedModelLabel + " · " + imageSizeLabel} aria-label="图像设置" className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-surface-sunken/80 px-3 text-xs tabular-nums transition-colors hover:bg-surface-sunken sm:gap-2">
+                      <span className="hidden max-w-28 truncate border-r border-border-strong pr-2 lg:block">{selectedModelLabel}</span>
+                      <span className="truncate"><span className="hidden sm:inline">{imageSizeLabel}</span><span className="sm:hidden">{imageCount || 1} 张</span></span><ChevronDown className="size-3 shrink-0" />
+                    </PopoverTrigger>
+                  <PopoverContent side="top" className="rounded-2xl max-h-[min(75dvh,var(--radix-popover-content-available-height))] w-[min(460px,calc(100vw-2rem))] overflow-y-auto p-4">
+                        <h3 className="mb-3 text-base font-semibold text-foreground">图像设置</h3>
                         <div className="mb-3">
-                          <div className="mb-2 text-sm font-medium text-stone-900">模型</div>
+                          <div className="mb-2 text-sm font-medium text-foreground">模型</div>
                           <Select
                             value={imageModel}
                             onValueChange={(value) => {
                               onImageModelChange(value as ImageModel);
                             }}
                           >
-                            <SelectTrigger className="h-10 rounded-xl border-stone-200 bg-white text-sm shadow-none">
+                            <SelectTrigger className="h-10 rounded-full border-border bg-surface text-sm shadow-none">
                               <div className="flex min-w-0 items-center gap-2">
                                 <img
                                   src="/openai.svg"
                                   alt=""
                                   aria-hidden="true"
-                                  className="size-4 shrink-0 text-stone-700"
+                                  className="size-4 shrink-0 dark:invert"
                                 />
                                 <span className="truncate">{selectedModelLabel}</span>
                               </div>
                             </SelectTrigger>
                             <SelectContent className="z-[120]">
                               {modelOptions.map((option) => (
-                                <SelectItem
-                                  key={option.value}
-                                  value={option.value}
-                                  className="pl-10"
-                                  style={{
-                                    backgroundImage: "url('/openai.svg')",
-                                    backgroundRepeat: "no-repeat",
-                                    backgroundPosition: "12px center",
-                                    backgroundSize: "16px 16px",
-                                  }}
-                                >
-                                  {option.label}
+                                <SelectItem key={option.value} value={option.value}>
+                                  <span className="flex items-center gap-2">
+                                    <img src="/openai.svg" alt="" aria-hidden="true" className="size-3.5 shrink-0 dark:invert" />
+                                    {option.label}
+                                  </span>
                                 </SelectItem>
                               ))}
                             </SelectContent>
                           </Select>
                         </div>
                         <div className="mb-3">
-                          <div className="mb-2 text-sm font-medium text-stone-900">质量</div>
+                          <div className="mb-2 text-sm font-medium text-foreground">质量</div>
                           <div className={cn("grid gap-2", supportsExtendedQuality ? "grid-cols-3 sm:grid-cols-6" : "grid-cols-4")}>
                             {visibleQualityOptions.map((option) => {
                               const active = option.value === imageQuality;
@@ -630,8 +565,8 @@ export function ImageComposer({
                                   key={option.value}
                                   type="button"
                                   className={cn(
-                                    "h-9 cursor-pointer rounded-full border border-stone-200 bg-white text-sm text-stone-800 transition hover:border-stone-300 hover:bg-stone-50",
-                                    active && "border-stone-950 bg-white font-medium text-stone-950",
+                                    "h-9 cursor-pointer rounded-full border border-border bg-surface text-sm text-foreground transition-colors hover:border-border-strong hover:bg-surface-sunken",
+                                    active && "border-focus-accent bg-surface font-medium text-foreground",
                                   )}
                                   onClick={() => onImageQualityChange(option.value)}
                                 >
@@ -642,38 +577,38 @@ export function ImageComposer({
                           </div>
                         </div>
                         <div className="mb-3">
-                          <div className="mb-2 flex items-center gap-1.5 text-sm font-medium text-stone-900">
-                            尺寸 <Info className="size-3.5 text-stone-400" />
+                          <div className="mb-2 flex items-center gap-1.5 text-sm font-medium text-foreground">
+                            尺寸 <Info className="size-3.5 text-subtle-foreground" />
                           </div>
                           <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-                            <div className="flex items-center rounded-lg bg-stone-100 px-3 py-1.5 text-sm text-stone-700">
-                              <span className="mr-2 text-stone-500">W</span>
+                            <div className="flex items-center rounded-2xl bg-surface-sunken px-3 py-1.5 text-sm text-foreground">
+                              <span className="mr-2 text-muted-foreground">W</span>
                               <Input
                                 type="number"
                                 inputMode="numeric"
                                 min="1"
                                 value={imageWidth}
                                 onChange={(event) => onImageWidthChange(event.target.value)}
-                                className="h-7 border-0 bg-transparent px-0 text-sm font-medium text-stone-800 shadow-none focus-visible:ring-0"
+                                className="h-7 border-0 bg-transparent px-0 text-base sm:text-sm font-medium text-foreground shadow-none focus-visible:ring-0"
                               />
                             </div>
-                            <span className="text-stone-400">×</span>
-                            <div className="flex items-center rounded-lg bg-stone-100 px-3 py-1.5 text-sm text-stone-700">
-                              <span className="mr-2 text-stone-500">H</span>
+                            <span className="text-subtle-foreground">×</span>
+                            <div className="flex items-center rounded-2xl bg-surface-sunken px-3 py-1.5 text-sm text-foreground">
+                              <span className="mr-2 text-muted-foreground">H</span>
                               <Input
                                 type="number"
                                 inputMode="numeric"
                                 min="1"
                                 value={imageHeight}
                                 onChange={(event) => onImageHeightChange(event.target.value)}
-                                className="h-7 border-0 bg-transparent px-0 text-sm font-medium text-stone-800 shadow-none focus-visible:ring-0"
+                                className="h-7 border-0 bg-transparent px-0 text-base sm:text-sm font-medium text-foreground shadow-none focus-visible:ring-0"
                               />
                             </div>
                           </div>
                         </div>
                         <div className="mb-3">
-                          <div className="mb-2 flex items-center gap-1.5 text-sm font-medium text-stone-900">
-                            宽高比 <Info className="size-3.5 text-stone-400" />
+                          <div className="mb-2 flex items-center gap-1.5 text-sm font-medium text-foreground">
+                            宽高比 <Info className="size-3.5 text-subtle-foreground" />
                           </div>
                           <div className="grid grid-cols-4 gap-2 sm:grid-cols-5">
                             {aspectOptions.map((option) => {
@@ -686,9 +621,9 @@ export function ImageComposer({
                                   type="button"
                                   disabled={disabled}
                                   className={cn(
-                                    "flex h-[64px] cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border border-stone-200 bg-white text-sm text-stone-800 transition hover:border-stone-300 hover:bg-stone-50",
-                                    active && "border-stone-950",
-                                    disabled && "cursor-not-allowed border-stone-100 bg-stone-50 text-stone-300 hover:border-stone-100 hover:bg-stone-50",
+                                    "flex h-[64px] cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border border-border bg-surface text-sm text-foreground transition-colors hover:border-border-strong hover:bg-surface-sunken",
+                                    active && "border-focus-accent",
+                                    disabled && "cursor-not-allowed border-border bg-surface-sunken text-subtle-foreground hover:border-border hover:bg-surface-sunken",
                                   )}
                                   onClick={() => {
                                     if (disabled) {
@@ -713,8 +648,8 @@ export function ImageComposer({
                             })}
                           </div>
                         </div>
-                        <div className="border-t border-stone-100 pt-3">
-                          <div className="mb-2 text-sm font-medium text-stone-900">生成数量</div>
+                        <div className="border-t border-border pt-3">
+                          <div className="mb-2 text-sm font-medium text-foreground">生成数量</div>
                           <div className="grid grid-cols-4 gap-2 sm:grid-cols-5">
                             {countOptions.map((option) => {
                               const active = imageCount === option;
@@ -723,8 +658,8 @@ export function ImageComposer({
                                   key={option}
                                   type="button"
                                   className={cn(
-                                    "h-9 cursor-pointer rounded-full border border-stone-200 bg-white text-sm text-stone-800 transition hover:border-stone-300 hover:bg-stone-50",
-                                    active && "border-stone-950 bg-white font-medium text-stone-950",
+                                    "h-9 cursor-pointer rounded-full border border-border bg-surface text-sm text-foreground transition-colors hover:border-border-strong hover:bg-surface-sunken",
+                                    active && "border-focus-accent bg-surface font-medium text-foreground",
                                   )}
                                   onClick={() => onImageCountChange(option)}
                                 >
@@ -740,14 +675,19 @@ export function ImageComposer({
                               step="1"
                               value={imageCount}
                               onChange={(event) => onImageCountChange(event.target.value)}
-                              className="h-9 rounded-full border-stone-200 bg-white px-3 text-center text-sm font-medium text-stone-800 shadow-none focus-visible:ring-0"
+                              className="h-9 rounded-full border-border bg-surface px-3 text-center text-base sm:text-sm font-medium text-foreground shadow-none focus-visible:ring-0"
                             />
                           </div>
                         </div>
-                      </div>
-                    ) : null}
-                  </div>
-
+                    </PopoverContent>
+                  </Popover>
+                  <button title="批量编辑" aria-label="批量编辑" onClick={() => setBatchOpen(true)}
+                    className="flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-surface-sunken/80 px-3 text-xs tabular-nums transition-colors hover:bg-surface-sunken">
+                    <ListOrdered className="size-4" />
+                    <span className="hidden sm:inline">批量编辑</span>
+                    {prompts.length > 1 && `· ${prompts.length}`}
+                  </button>
+                  {conversationToolbar}
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -758,21 +698,21 @@ export function ImageComposer({
                       setIsMobileExpanded(false);
                       textareaRef.current?.blur();
                     }}
-                    className="inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-stone-200 bg-white text-stone-500 transition active:bg-stone-100 sm:hidden dark:border-white/10 dark:bg-white/10 dark:text-stone-300"
+                    className="inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted-foreground transition-colors active:bg-surface-sunken sm:hidden"
                     aria-label="收起输入框"
                     title="收起输入框"
                   >
                     <ChevronDown className="size-4" />
                   </button>
-                  <button
+                  <Button
                     type="button"
                     onClick={handleComposerSubmit}
                     disabled={!prompt.trim()}
-                    className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-stone-950 text-white transition hover:bg-stone-800 disabled:cursor-not-allowed disabled:bg-stone-300 sm:size-11"
+                    className="h-10 gap-1 rounded-full px-4 sm:px-5"
                     aria-label={referenceImages.length > 0 ? "编辑图片" : "生成图片"}
                   >
-                    <ArrowUp className="size-3.5 sm:size-4" />
-                  </button>
+                    生成 <ArrowUp className="size-4" />
+                  </Button>
                 </div>
               </div>
             </div>

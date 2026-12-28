@@ -1,12 +1,14 @@
 "use client";
 
+import { flushSync } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, History, LoaderCircle, Plus } from "lucide-react";
+import { ArrowDown, PanelLeftClose, PanelLeftOpen, LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 
 import { ConversationActivity } from "@/app/image/components/conversation-activity";
 import { filterTurns, loadingState, retryReason, type ImageFilter } from "@/app/image/image-activity";
-import { ImageComposer, resolveSizePreset } from "@/app/image/components/image-composer";
+import { useBottomRegionMode, useWorkspaceHeaderSlot } from "@/components/shell/bottom-region";
+import { ImageComposer, splitBatchPrompts, resolveSizePreset } from "@/app/image/components/image-composer";
 import type { EditedRetry } from "@/app/image/components/retry-prompt-editor";
 import { ConversationToolbar } from "@/app/image/components/conversation-toolbar";
 import { FailureManagerDialog } from "@/app/image/components/failure-manager-dialog";
@@ -55,7 +57,6 @@ import {
   type ImageConversationMode,
   type ImageConversationSummary,
   type ImageTurn,
-  type ImageTurnStatus,
   type StoredImage,
   type StoredReferenceImage,
 } from "@/store/image-conversations";
@@ -138,14 +139,14 @@ function buildConversationTitle(prompt: string) {
 const BATCH_SOFT_LIMIT_PROMPTS = 20;
 const BATCH_SOFT_LIMIT_IMAGES = 50;
 
-function splitBatchPrompts(value: string) {
-  return value
-    .split(/\|{3,}|｜{3,}/)
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
 
-type PendingBatch = {
+type SubmittedDraft = {
+  submittedDraftKey: string;
+  submittedVersion: number;
+  snapshot: ComposerDraft | undefined;
+};
+
+type PendingBatch = SubmittedDraft & {
   prompts: string[];
   count: number;
   model: ImageModel;
@@ -524,7 +525,38 @@ async function recoverConversationHistory(conversation: ImageConversation): Prom
   }
 }
 
-function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
+const SIDEBAR_KEY = "chatgpt2api:image_sidebar_collapsed";
+type ComposerDraft = {
+  imagePrompt: string;
+  imageCount: string;
+  imageRatio: string;
+  imageTier: string;
+  imageWidth: string;
+  imageHeight: string;
+  imageQuality: string;
+  imageModel: ImageModel;
+  referenceImages: StoredReferenceImage[];
+  maskImages: StoredReferenceImage[];
+};
+const drafts = new Map<string, ComposerDraft>();
+let draftOwner = "";
+
+function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string }) {
+  const [collapsed, setCollapsed] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const carryDraft = useRef(false);
+  const restored = useRef(false);
+  useLayoutEffect(() => {
+    if (owner !== draftOwner) {
+      drafts.clear();
+      draftOwner = owner;
+    }
+    setCollapsed(localStorage.getItem(SIDEBAR_KEY) === "true");
+  }, [owner]);
+  const toggleSidebar = () => {
+    localStorage.setItem(SIDEBAR_KEY, String(!collapsed));
+    setCollapsed(!collapsed);
+  };
   // 提交节流：连点发送时忽略重复触发，避免并发创建多个会话
   const submitLockRef = useRef(false);
   // 批量/生成类操作在点击瞬间加锁（ref 同步），React 状态还没重渲染也不会重复创建任务
@@ -532,7 +564,6 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
   const submittingChunks = useRef(new Map<string, ReturnType<typeof submitImageTaskBatch>>());
   const [stoppingQueues, setStoppingQueues] = useState<Set<string>>(new Set());
   const batchExecutingRef = useRef(false);
-  const didLoadQuotaRef = useRef(false);
   const conversationsRef = useRef<ImageConversationSummary[]>([]);
   const hydratedConversationsRef = useRef<Map<string, ImageConversation>>(new Map());
   const hydratingConversationsRef = useRef<Map<string, Promise<ImageConversation | null>>>(new Map());
@@ -586,6 +617,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
   const [deleteConfirm, setDeleteConfirm] = useState<
     | { type: "one"; id: string }
     | { type: "turn"; conversationId: string; turnId: string }
+    | { type: "image"; conversationId: string; turnId: string; imageId: string }
     | null
   >(null);
 
@@ -595,6 +627,58 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
   // 收藏状态：图片 url -> 是否已收藏。进入会话时批量拉一次，之后本地维护
   const [favoriteUrls, setFavoriteUrls] = useState<Record<string, boolean>>({});
   const [filter, setFilter] = useState<ImageFilter>("all");
+  useBottomRegionMode(drawingDialog || lightboxOpen ? "immersive" : editing ? "editing" : null);
+  const focusComposer = useCallback(() => {
+    if (window.innerWidth < 640) flushSync(() => setEditing(true));
+    textareaRef.current?.focus();
+  }, []);
+  const uploadReference = useCallback(() => {
+    if (window.matchMedia("(max-width: 639px)").matches) setEditing(true);
+    fileInputRef.current?.click();
+  }, []);
+
+  // 切换时先恢复目标会话，避免将上一帧的输入写进目标草稿。
+  const draftKey = isLoadingHistory ? null : selectedConversationId ?? "__draft__";
+  const composerVersionRef = useRef(0);
+  const cleared = useRef(false);
+  const boundKey = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    composerVersionRef.current += 1;
+    if (!draftKey) return;
+    const changed = boundKey.current !== draftKey;
+    const first = boundKey.current === null;
+    boundKey.current = draftKey;
+    if (cleared.current) {
+      cleared.current = false;
+      return;
+    }
+    const saved = drafts.get(draftKey);
+    const carry = carryDraft.current && draftKey === "__draft__" &&
+      !(saved?.imagePrompt.trim() || saved?.referenceImages.length || saved?.maskImages.length);
+    carryDraft.current = false;
+    if (changed) restored.current = !!saved && !carry;
+    if (!changed || carry) {
+      drafts.set(draftKey, { imagePrompt, imageCount, imageRatio, imageTier, imageWidth, imageHeight, imageQuality, imageModel, referenceImages, maskImages });
+      return;
+    }
+    if (saved) {
+      setImagePrompt(saved.imagePrompt);
+      setImageCount(saved.imageCount);
+      setImageRatio(saved.imageRatio);
+      setImageTier(saved.imageTier);
+      setImageWidth(saved.imageWidth);
+      setImageHeight(saved.imageHeight);
+      setImageQuality(saved.imageQuality);
+      setImageModel(saved.imageModel);
+      setReferenceImages(saved.referenceImages);
+      setMaskImages(saved.maskImages);
+    } else if (!first) {
+      setImagePrompt("");
+      setReferenceImages([]);
+      setMaskImages([]);
+    }
+  }, [draftKey, imagePrompt, imageCount, imageRatio, imageTier, imageWidth, imageHeight, imageQuality, imageModel, referenceImages, maskImages]);
+
   const sourceTarget = useRef<{ conversationId: string; turnId: string; imageKey: string } | null>(null);
   const filteredTurns = useMemo(
     () => selectedConversation ? filterTurns(selectedConversation, filter, favoriteUrls) : [],
@@ -672,13 +756,13 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
       ? "删除本轮"
       : deleteConfirm?.type === "one"
         ? "删除对话"
-        : "";
+        : "从会话删除图片？";
   const deleteConfirmDescription =
     deleteConfirm?.type === "turn"
       ? "「仅删除记录」会从会话里移除本轮的提示词、参考图和结果，但图片文件保留在图片管理里；「删除本轮和图片」会连磁盘上的图片一起删掉，无法恢复。"
       : deleteConfirm?.type === "one"
         ? "仅删除会话会保留已生成的图片（可在图片管理里找到）；删除会话和图片会一并移除这些图片文件。"
-        : "";
+        : "此操作会从当前会话移除这张图片，不会删除图库中的文件。";
   const pendingBatchImageCount = pendingBatch ? pendingBatch.prompts.length * pendingBatch.count : 0;
   const pendingBatchOverLimit = pendingBatch
     ? pendingBatch.prompts.length > BATCH_SOFT_LIMIT_PROMPTS || pendingBatchImageCount > BATCH_SOFT_LIMIT_IMAGES
@@ -832,7 +916,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         }
         toast.message("来源会话已删除或不可访问");
       }
-      const nextSelectedConversationId =
+      const nextSelectedConversationId = !storedConversationId && drafts.has("__draft__") ? null :
         (storedConversationId && mergedItems.some((conversation) => conversation.id === storedConversationId)
           ? storedConversationId
           : null) ?? pickFallbackConversationId(mergedItems);
@@ -902,6 +986,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         const storedModel = typeof window !== "undefined" ? window.localStorage.getItem(IMAGE_MODEL_STORAGE_KEY) : null;
         const configuredDefaultModel = String(catalog.default_image_model || "").trim();
         setImageModel((current) => {
+          if (restored.current && available.includes(current)) return current;
           if (configuredDefaultModel && available.includes(configuredDefaultModel)) {
             return configuredDefaultModel;
           }
@@ -999,8 +1084,8 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         }
         highlightTarget.scrollIntoView({ block: "center" });
         highlightTarget.animate(
-          [{ outline: "3px solid #0ea5e9", outlineOffset: "3px" }, { outline: "3px solid transparent", outlineOffset: "6px" }],
-          { duration: 2400 },
+          [{ outline: "2px solid var(--focus-accent)", outlineOffset: "3px" }, { outline: "3px solid transparent", outlineOffset: "6px" }],
+          { duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 1500, easing: "ease-out" },
         );
       });
       return () => cancelAnimationFrame(frame);
@@ -1291,7 +1376,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     const preferred = [latestTurnModel, summary?.model].find(
       (model): model is ImageModel => Boolean(model && imageModels.includes(model)),
     );
-    if (preferred) {
+    if (preferred && !restored.current) {
       setImageModel(preferred);
     }
   }, [imageModels, selectedConversationId]);
@@ -1312,6 +1397,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
       return;
     }
     lastAppliedTurnRef.current = latestTurn.id;
+    if (restored.current) return;
     setImageCount(String(Math.max(1, latestTurn.count || 1)));
     setImageRatio(latestTurn.ratio || "1:1");
     setImageTier(latestTurn.tier || "1k");
@@ -1358,7 +1444,9 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
       : undefined);
   };
 
-  const clearComposerInputs = useCallback(() => {
+  const clearComposerInputs = useCallback((submitted = true) => {
+    cleared.current = submitted;
+    restored.current = false;
     setImagePrompt("");
     setReferenceImages([]);
     setMaskImages([]);
@@ -1367,17 +1455,22 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     }
   }, []);
 
-  const resetComposer = useCallback(() => {
+  const finishSubmission = (conversationId: string, { submittedDraftKey, submittedVersion, snapshot }: SubmittedDraft) => {
+    // 上传期间原会话也可能已写入新草稿，只移除本次提交的快照。
+    if (drafts.get(submittedDraftKey) === snapshot) drafts.delete(submittedDraftKey);
+    if (boundKey.current !== submittedDraftKey || composerVersionRef.current !== submittedVersion) return;
+    prepareComposerScroll(conversationId);
+    setSelectedConversationId(conversationId);
     clearComposerInputs();
-  }, [clearComposerInputs]);
+  };
 
   const handleCreateDraft = () => {
     shouldStickToBottomRef.current = true;
     const btn = scrollToLatestBtnRef.current;
     if (btn) btn.style.display = "none";
+    carryDraft.current = !!selectedConversationId && Boolean(imagePrompt.trim() || referenceImages.length || maskImages.length);
     setSelectedConversationId(null);
-    // 不清空提示词、参考图和生图配置，方便在新对话里接着改
-    textareaRef.current?.focus();
+    focusComposer();
   };
 
   const handleDeleteConversation = async (id: string, options: { withImages?: boolean } = {}) => {
@@ -1392,7 +1485,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     const previousSelectedId = selectedConversationId;
     if (selectedConversationId === id) {
       setSelectedConversationId(pickFallbackConversationId(nextConversations));
-      resetComposer();
+      clearComposerInputs(false);
     }
 
     try {
@@ -1401,6 +1494,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         await deleteManagedImages({ conversation_id: id });
       }
       await deleteImageConversation(id);
+      drafts.delete(id);
       await deleteCachedImageSources(getConversationResultSources(removedConversation));
     } catch (error) {
       const message = error instanceof Error ? error.message : "删除会话失败";
@@ -1555,10 +1649,18 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     setDeleteConfirm({ type: "turn", conversationId, turnId });
   }, []);
 
+  const openDeleteImageConfirm = useCallback((conversationId: string, turnId: string, imageId: string) => {
+    setDeleteConfirm({ type: "image", conversationId, turnId, imageId });
+  }, []);
+
   const handleConfirmDelete = async (mode: "default" | "withImages" = "default") => {
     const target = deleteConfirm;
     setDeleteConfirm(null);
     if (!target) {
+      return;
+    }
+    if (target.type === "image") {
+      await handleDeleteLightboxImage(target.conversationId, target.turnId, target.imageId);
       return;
     }
     if (target.type === "turn") {
@@ -1636,7 +1738,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
         setSelectedConversationId(conversationId);
         setReferenceImages((prev) => [...prev, nextReference]);
         setMaskImages([]);
-        textareaRef.current?.focus();
+        focusComposer();
         showImageAction("已加入参考图");
       } catch (error) {
         const message = error instanceof Error ? error.message : "读取结果图失败";
@@ -1661,7 +1763,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
 
       if (drawingDialog.mode === "sketch") {
         setReferenceImages((current) => [...current, storedDrawing]);
-        textareaRef.current?.focus();
+        focusComposer();
         toast.success("草图已加入参考图，请描述希望生成的完整画面");
         return;
       }
@@ -1676,7 +1778,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
       setSelectedConversationId(drawingDialog.conversationId);
       setReferenceImages([source]);
       setMaskImages([storedDrawing]);
-      textareaRef.current?.focus();
+      focusComposer();
       toast.success("标注区域已应用，请描述需要如何修改");
     },
     [drawingDialog],
@@ -1709,7 +1811,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
     }
-    textareaRef.current?.focus();
+    focusComposer();
     toast.success("已复用这条提示词配置");
   }, [updateConversation]);
 
@@ -2634,9 +2736,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
             turns: draftTurns,
           };
 
-      prepareComposerScroll(batch.conversationId);
-      setSelectedConversationId(batch.conversationId);
-      clearComposerInputs();
+      finishSubmission(batch.conversationId, batch);
       setPendingBatch(null);
 
       await persistConversation(baseConversation);
@@ -2669,6 +2769,12 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
       return;
     }
 
+    const submittedDraftKey = selectedConversationId ?? "__draft__";
+    const submission: SubmittedDraft = {
+      submittedDraftKey,
+      submittedVersion: composerVersionRef.current,
+      snapshot: drafts.get(submittedDraftKey),
+    };
     const effectiveImageMode: ImageConversationMode = referenceImages.length > 0 ? "edit" : "generate";
 
     let targetConversation = selectedConversationId
@@ -2685,6 +2791,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     const imageSize = `${imageWidth || 1024}x${imageHeight || 1024}`;
     if (prompts.length > 1) {
       setPendingBatch({
+        ...submission,
         prompts,
         count: parsedCount,
         model: targetConversation?.model || imageModel,
@@ -2751,9 +2858,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
           turns: [draftTurn],
       };
 
-    prepareComposerScroll(conversationId);
-    setSelectedConversationId(conversationId);
-    clearComposerInputs();
+    finishSubmission(conversationId, submission);
 
     await persistConversation(baseConversation);
     void runConversationQueue(conversationId);
@@ -2768,10 +2873,28 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
     }
   };
 
+  const title = selectedConversation?.title || conversations.find((item) => item.id === selectedConversationId)?.title || "新对话";
+  const [mobileTools, setMobileTools] = useState<HTMLDivElement | null>(null);
+  const [dockTools, setDockTools] = useState<HTMLDivElement | null>(null);
+  const header = useWorkspaceHeaderSlot(
+    <>
+      <button className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full text-sm font-semibold" title={title}
+        aria-label={`打开会话列表，当前会话为${title}`} onClick={() => setIsHistoryOpen(true)}>
+        <PanelLeftOpen className="size-4 shrink-0" />
+        <span className="truncate">{title}</span>
+      </button>
+      <div ref={setMobileTools} className="shrink-0 empty:hidden" />
+    </>
+  );
   return (
     <>
-      <section className="fixed inset-x-0 bottom-0 top-[calc(2.5rem+1px+env(safe-area-inset-top))] mx-auto grid min-h-0 w-full max-w-[1380px] grid-cols-1 gap-1 overflow-hidden px-0 pb-[calc(env(safe-area-inset-bottom)+0.25rem)] sm:static sm:h-[calc(100dvh-4.25rem)] sm:gap-3 sm:px-3 sm:pb-6 lg:grid-cols-[270px_minmax(0,1fr)] xl:grid-cols-[294px_minmax(0,1fr)]">
-        <div className="hidden h-full min-h-0 border-r border-stone-200/70 pr-3 lg:block">
+      {header}
+      <section className="flex h-full min-h-0 min-w-0 overflow-hidden">
+        {!collapsed && <div className="hidden h-full min-h-0 w-[272px] shrink-0 flex-col border-r border-border bg-chrome/65 px-3 backdrop-blur-md md:flex">
+          <div className="flex h-16 shrink-0 items-center justify-between pl-2 text-base font-semibold">
+            会话
+            <button className="grid size-8 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-surface-sunken hover:text-foreground" title="收起会话栏" onClick={toggleSidebar}><PanelLeftClose className="size-4" /></button>
+          </div>
           <ImageSidebar
             conversations={conversations}
             isLoadingHistory={isLoadingHistory}
@@ -2784,17 +2907,12 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
             onRenameConversation={handleRenameConversation}
             formatConversationTime={formatConversationTime}
           />
-        </div>
+        </div>}
 
         <Dialog open={isHistoryOpen} onOpenChange={setIsHistoryOpen}>
-          <DialogContent className="flex h-[min(82dvh,760px)] w-[92vw] max-w-[460px] flex-col overflow-hidden rounded-[32px] border-white/80 bg-white p-0 shadow-[0_32px_110px_-38px_rgba(15,23,42,0.45)] sm:rounded-[36px]">
-            <DialogHeader className="px-6 pt-7 pb-4 sm:px-8">
-              <DialogTitle className="flex items-center gap-2 text-xl font-bold tracking-tight">
-                <History className="size-5" />
-                历史记录
-              </DialogTitle>
-            </DialogHeader>
-            <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-8 sm:px-8">
+          <DialogContent className="flex h-[min(82dvh,760px)] max-w-md flex-col gap-2 overflow-hidden bg-chrome p-3">
+            <DialogHeader className="p-2"><DialogTitle>历史会话</DialogTitle></DialogHeader>
+            <div className="min-h-0 flex-1">
               <ImageSidebar
                 conversations={conversations}
                 isLoadingHistory={isLoadingHistory}
@@ -2815,7 +2933,6 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
                 onCardChange={handleCardChange}
                 onRenameConversation={handleRenameConversation}
                 formatConversationTime={formatConversationTime}
-                hideActionButtons
               />
             </div>
           </DialogContent>
@@ -2860,65 +2977,65 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
           }}
         />
 
-        <div className="flex min-h-0 flex-col gap-1 sm:gap-4">
-          <div className="flex h-8 shrink-0 items-center justify-between gap-2 px-2 lg:hidden">
-            <button
-              type="button"
-              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-stone-200/90 bg-white/85 px-2.5 text-xs font-medium text-stone-700 transition active:bg-stone-100 dark:border-white/10 dark:bg-white/10 dark:text-stone-200"
-              onClick={() => setIsHistoryOpen(true)}
-            >
-              <History className="size-3.5" />
-              <span>历史 ({conversations.length})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsHistoryOpen(true)}
-              className="min-w-0 flex-1 truncate text-center text-xs font-medium text-stone-500 dark:text-stone-400"
-              title={selectedConversation?.title || "新对话"}
-            >
-              {selectedConversation?.title || "新对话"}
-            </button>
-            <button
-              type="button"
-              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-stone-950 px-2.5 text-xs font-medium text-white transition active:bg-stone-800 dark:bg-white dark:text-stone-950"
-              onClick={handleCreateDraft}
-            >
-              <Plus className="size-3.5" />
-              <span>新建</span>
-            </button>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="mx-auto w-full max-w-[1160px] shrink-0 items-center justify-between gap-4 md:flex md:px-6 md:pt-5 md:pb-3 lg:px-10">
+            <div className="hidden min-w-0 items-center gap-2 md:flex md:min-w-32 md:flex-1">
+              {collapsed && (
+                <button className="grid size-9 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-surface-sunken hover:text-foreground"
+                  title="展开会话栏" onClick={toggleSidebar}>
+                  <PanelLeftOpen className="size-4" />
+                </button>
+              )}
+              <h1 className="truncate text-[22px] font-semibold tracking-[-0.025em]" title={title}>{title}</h1>
+              <ConversationToolbar
+                key={selectedConversation?.id}
+                mobileTarget={mobileTools}
+                dockTarget={dockTools}
+                conversation={selectedConversation}
+                favoriteUrls={favoriteUrls}
+                onBatchRegenerate={handleBatchRegenerate}
+                onBatchRegenerateErrors={handleBatchRegenerateErrors}
+                onRetryEdited={handleRetryEdited}
+                onBatchRegenerateFavorites={handleBatchRegenerateFavorites}
+                stopping={stoppingQueues.has(selectedConversation?.id ?? "")}
+                onStopQueued={handleStopQueued}
+                formatConversationTime={formatConversationTime}
+              />
+            </div>
+            {selectedConversation && selectedConversation.turns.length > 0 ? (
+              <ConversationActivity
+                key={selectedConversation.id}
+                conversation={selectedConversation}
+                favorites={favoriteUrls}
+                filter={filter}
+                stopping={stoppingQueues.has(selectedConversation.id)}
+                onStopQueued={handleStopQueued}
+                onChange={(next) => {
+                  setFilter(next);
+                  setKeepFromTurnId(undefined);
+                  shouldStickToBottomRef.current = true;
+                  requestAnimationFrame(() => scrollResultsToLatest("instant"));
+                }}
+              />
+            ) : null}
           </div>
-
-          {selectedConversation && selectedConversation.turns.length > 0 ? (
-            <ConversationActivity
-              key={selectedConversation.id}
-              conversation={selectedConversation}
-              favorites={favoriteUrls}
-              filter={filter}
-              stopping={stoppingQueues.has(selectedConversation.id)}
-              onStopQueued={handleStopQueued}
-              onChange={(next) => {
-                setFilter(next);
-                setKeepFromTurnId(undefined);
-                shouldStickToBottomRef.current = true;
-                requestAnimationFrame(() => scrollResultsToLatest("instant"));
-              }}
-            />
-          ) : null}
           <div className="relative min-h-0 flex-1">
             <div
               ref={resultsViewportRef}
               onScroll={handleResultsScroll}
-              className="h-full overscroll-contain overflow-y-auto px-1.5 py-1 sm:px-4 sm:py-4"
+              className="h-full overflow-y-auto overscroll-contain"
               style={{ contain: "layout style paint" }}
             >
               {isConversationLoading && selectedConversationId ? (
-                <div className="flex h-full items-center justify-center gap-2 text-sm text-stone-500">
+                <div className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
                   <LoaderCircle className="size-4 animate-spin" />
                   正在读取会话…
                 </div>
               ) : (
                 <ImageResults
-                  key={`${selectedConversation?.id}:${filter}`}
+                  key={`${selectedConversation?.id}:${filter}:${jumpRevision}`}
+                  onUpload={uploadReference}
+                  onCompose={focusComposer}
                   selectedConversation={selectedConversation}
                   turns={filteredTurns}
                   initialTurnId={sourceTarget.current?.turnId}
@@ -2929,6 +3046,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
                   cover={conversations.find((item) => item.id === selectedConversationId)?.cover ?? ""}
                   onAnnotateImage={handleAnnotateImage}
                   onDeletePrompt={openDeleteTurnConfirm}
+                  onDeleteImage={openDeleteImageConfirm}
                   onReuseTurnConfig={handleReuseTurnConfig}
                   onRegenerateTurn={handleRegenerateTurn}
                   onRetryImage={handleRetryImage}
@@ -2946,7 +3064,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
               aria-label="回到底部"
               title="回到底部"
               onClick={() => scrollResultsToLatest("instant")}
-              className="absolute bottom-4 left-1/2 z-20 inline-flex size-11 -translate-x-1/2 items-center justify-center rounded-full border border-stone-200 bg-white/95 text-stone-700 shadow-lg shadow-stone-200/60 backdrop-blur transition hover:-translate-y-0.5 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-400 dark:border-white/10 dark:bg-stone-800/95 dark:text-stone-100 dark:shadow-black/40 dark:hover:bg-stone-700"
+              className="liquid-dock absolute bottom-4 left-1/2 z-20 inline-flex size-10 -translate-x-1/2 items-center justify-center rounded-full text-foreground transition-transform hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-focus-accent"
               style={{ display: "none" }}
             >
               <ArrowDown className="size-5" />
@@ -2954,6 +3072,10 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
           </div>
 
           <ImageComposer
+            isAdmin={isAdmin}
+            editing={editing}
+            onEditingChange={setEditing}
+            onExpand={focusComposer}
             prompt={imagePrompt}
             imageCount={imageCount}
             imageRatio={imageRatio}
@@ -2979,18 +3101,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
             onReferenceImageChange={handleReferenceImageChange}
             onRemoveReferenceImage={handleRemoveReferenceImage}
             onOpenSketch={() => setDrawingDialog({ mode: "sketch" })}
-            conversationToolbar={<ConversationToolbar
-              key={selectedConversation?.id}
-              conversation={selectedConversation}
-              favoriteUrls={favoriteUrls}
-              onBatchRegenerate={handleBatchRegenerate}
-              onBatchRegenerateErrors={handleBatchRegenerateErrors}
-              onRetryEdited={handleRetryEdited}
-              onBatchRegenerateFavorites={handleBatchRegenerateFavorites}
-              stopping={stoppingQueues.has(selectedConversation?.id ?? "")}
-              onStopQueued={handleStopQueued}
-              formatConversationTime={formatConversationTime}
-            />}
+            conversationToolbar={<div ref={setDockTools} className="shrink-0 empty:hidden" />}
           />
         </div>
       </section>
@@ -3025,14 +3136,10 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
                 const imageId = item?.imageId ?? item?.id;
                 if (!imageId || !lightboxGroup) return;
                 void handleDeleteLightboxImage(selectedConversation.id, lightboxGroup.turnId, imageId);
-                // 删完把这张从灯箱列表里摘掉，别让主人盯着一个空白
                 const remaining = lightboxImages.filter((_, i) => i !== index);
-                if (remaining.length === 0) {
-                  setLightboxOpen(false);
-                  return;
-                }
                 setLightboxImages(remaining);
-                setLightboxIndex(Math.min(index, remaining.length - 1));
+                setLightboxIndex(Math.min(index, Math.max(0, remaining.length - 1)));
+                if (!remaining.length) setLightboxOpen(false);
               }
             : undefined
         }
@@ -3057,7 +3164,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
                 将生成 {pendingBatch.prompts.length} 个任务，共 {pendingBatchImageCount} 张图。
               </DialogDescription>
             </DialogHeader>
-            <div className="max-h-[42vh] space-y-1 overflow-y-auto rounded-xl bg-stone-50 p-3 text-sm leading-6 text-stone-700 dark:bg-white/5 dark:text-stone-300">
+            <div className="max-h-[42vh] space-y-1 overflow-y-auto rounded-2xl bg-surface-sunken p-3 text-sm leading-6 text-foreground">
               {pendingBatch.prompts.map((item, index) => (
                 <div key={index} className="truncate" title={item}>
                   {index + 1}. {item}
@@ -3065,7 +3172,7 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
               ))}
             </div>
             {pendingBatchOverLimit ? (
-              <p className="rounded-xl bg-amber-50 px-3 py-2 text-sm leading-6 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300">
+              <p className="rounded-2xl bg-status-warning-fg/10 px-3 py-2 text-sm leading-6 text-status-warning-fg">
                 任务或图片数量较多（建议不超过 {BATCH_SOFT_LIMIT_PROMPTS} 个任务 / {BATCH_SOFT_LIMIT_IMAGES} 张图），将消耗较多额度。
               </p>
             ) : null}
@@ -3098,17 +3205,19 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
               <Button variant="outline" onClick={() => setDeleteConfirm(null)}>
                 取消
               </Button>
-              {deleteConfirm.type === "one" ? (
+              {deleteConfirm.type === "image" ? (
+                <Button variant="destructive" onClick={() => void handleConfirmDelete()}>从会话删除</Button>
+              ) : deleteConfirm.type === "one" ? (
                 <>
                   <Button
                     variant="outline"
-                    className="border-stone-200"
+                    className="border-border"
                     onClick={() => void handleConfirmDelete()}
                   >
                     仅删除会话
                   </Button>
                   <Button
-                    className="bg-rose-600 text-white hover:bg-rose-700"
+                    variant="destructive"
                     onClick={() => void handleConfirmDelete("withImages")}
                   >
                     删除会话和图片
@@ -3118,13 +3227,13 @@ function ImagePageContent({ isAdmin }: { isAdmin: boolean }) {
                 <>
                   <Button
                     variant="outline"
-                    className="border-stone-200"
+                    className="border-border"
                     onClick={() => void handleConfirmDelete()}
                   >
                     仅删除记录
                   </Button>
                   <Button
-                    className="bg-rose-600 text-white hover:bg-rose-700"
+                    variant="destructive"
                     onClick={() => void handleConfirmDelete("withImages")}
                   >
                     删除本轮和图片
@@ -3147,10 +3256,10 @@ export default function ImagePage() {
   if (isCheckingAuth || !session) {
     return (
       <div className="flex min-h-[40vh] items-center justify-center">
-        <LoaderCircle className="size-5 animate-spin text-stone-400" />
+        <LoaderCircle className="size-5 animate-spin text-subtle-foreground" />
       </div>
     );
   }
 
-  return <ImagePageContent isAdmin={session.role === "admin"} />;
+  return <ImagePageContent owner={session.role + "/" + session.subjectId} isAdmin={session.role === "admin"} />;
 }

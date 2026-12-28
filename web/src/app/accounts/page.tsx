@@ -1,19 +1,18 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ComponentProps } from "react";
+import { Close as PopoverClose } from "@radix-ui/react-popover";
+import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
+import { useBottomRegion, useBottomRegionMode } from "@/components/shell/bottom-region";
 import {
   ArrowDownWideNarrow,
   ArrowUpDown,
-  Ban,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  CircleAlert,
-  CircleOff,
   Clock3,
   Copy,
   Download,
+  Ellipsis,
   Link2,
   LoaderCircle,
   LogIn,
@@ -21,13 +20,10 @@ import {
   RefreshCw,
   Search,
   Trash2,
-  UserRound,
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
@@ -59,7 +55,6 @@ import {
   type AccountRefreshResponse,
   type AccountStatus,
   type Model,
-  type RefreshProgressResponse,
 } from "@/lib/api";
 import { useAuthGuard } from "@/lib/use-auth-guard";
 import { cn } from "@/lib/utils";
@@ -74,25 +69,36 @@ const accountStatusOptions: { label: string; value: AccountStatus | "all" }[] = 
   { label: "禁用", value: "禁用" },
 ];
 
-const statusMeta: Record<
-  AccountStatus,
-  {
-    badge: ComponentProps<typeof Badge>["variant"];
+const menuStyle = "grid w-[min(92vw,288px)] gap-1 p-2 [&_button]:h-auto [&_button]:py-2 [&_button]:text-left [&_button]:whitespace-normal [&_button]:justify-start";
+
+async function copyValue(value: string) {
+  try {
+    await navigator.clipboard.writeText(value);
+    toast.success("已复制");
+  } catch {
+    toast.error("无法访问剪贴板");
   }
-> = {
-  正常: { badge: "success" },
-  限流: { badge: "warning" },
-  异常: { badge: "danger" },
-  禁用: { badge: "secondary" },
-};
+}
+
+function AccountState({ account }: { account: Account }) {
+  const status = account.status;
+  return (
+    <span title={accountStatusTitle(account)} className={cn("inline-flex items-center gap-1 text-xs",
+      status === "异常" && "text-status-danger-fg", status === "限流" && "text-status-warning-fg")}>
+      <span className={cn("size-1.5 rounded-full", status === "正常" ? "bg-status-success-dot" :
+        status === "异常" ? "bg-status-danger-dot" : status === "限流" ? "bg-status-warning-dot" : "bg-subtle-foreground")} />
+      {status}
+    </span>
+  );
+}
 
 const metricCards = [
-  { key: "total", filter: "all", label: "账户总数", color: "text-stone-900", icon: UserRound },
-  { key: "active", filter: "正常", label: "正常账户", color: "text-emerald-600", icon: CheckCircle2 },
-  { key: "limited", filter: "限流", label: "限流账户", color: "text-orange-500", icon: CircleAlert },
-  { key: "abnormal", filter: "异常", label: "异常账户", color: "text-rose-500", icon: CircleOff },
-  { key: "disabled", filter: "禁用", label: "禁用账户", color: "text-stone-500", icon: Ban },
-  { key: "quota", filter: "available", label: "剩余额度", color: "text-blue-500", icon: RefreshCw },
+  { key: "total", filter: "all", label: "总数", dot: "bg-focus-accent" },
+  { key: "active", filter: "正常", label: "正常", dot: "bg-status-success-dot" },
+  { key: "limited", filter: "限流", label: "限流", dot: "bg-status-warning-dot" },
+  { key: "abnormal", filter: "异常", label: "异常", dot: "bg-status-danger-dot" },
+  { key: "disabled", filter: "禁用", label: "禁用", dot: "bg-subtle-foreground" },
+  { key: "quota", filter: "available", label: "可用额度", dot: "bg-focus-accent" },
 ] as const;
 
 const recoveryWindows = [
@@ -135,60 +141,28 @@ function RecoveryTimeline({ counts, selected, onChange }: {
   if (!total && !selected) return null;
 
   return (
-    <section aria-label="额度恢复时间线" className="space-y-3 rounded-2xl border border-white/80 bg-white/90 p-4 shadow-sm dark:border-white/10 dark:bg-stone-900">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <h2 className="flex items-center gap-2 text-sm font-medium">
-          <Clock3 className="size-4 text-orange-500" />额度恢复时间线
-        </h2>
-        <span className="text-xs text-stone-500">全池限流 {total} 个</span>
-        {selected && (
-          <button type="button" className="ml-auto text-xs text-blue-600 hover:underline" onClick={() => onChange("all")}>
-            清除时间筛选
-          </button>
-        )}
+    <section className="bento-card mb-6 p-5 text-xs tabular-nums sm:p-6">
+      <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 className="flex items-center gap-2 text-base font-semibold tracking-tight"><Clock3 className="size-4 text-status-warning-fg" />额度恢复节奏</h2>
+        <span className="text-muted-foreground">限流 {total} · 按预计恢复时间累计，实际额度以刷新为准</span>
+        {selected && <button className="ml-auto text-focus-accent hover:underline" onClick={() => onChange("all")}>清除时间筛选</button>}
       </div>
-      <div className="grid gap-1.5 sm:grid-cols-5">
-        {recoveryWindows.map(({ key, label }) => {
+      <div className="grid grid-cols-2 gap-x-5 gap-y-4 sm:grid-cols-4 xl:grid-cols-8">
+        {recoveryOptions.map(({ key, label }) => {
           const count = counts.get(key) ?? 0;
-          const active = selected === key;
           return (
-            <button
-              type="button"
-              key={key}
-              aria-pressed={active}
-              disabled={!count && !active}
-              onClick={() => onChange(active ? "all" : key)}
-              className={cn(
-                "grid grid-cols-[5rem_1fr_3.5rem] items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition sm:grid-cols-[1fr_auto]",
-                active ? "border-orange-400 bg-orange-50 dark:bg-orange-950/40" : "border-transparent enabled:hover:bg-stone-100 dark:enabled:hover:bg-white/5",
-              )}
-            >
-              <span>{label}</span>
-              <span aria-hidden="true" className="h-1.5 overflow-hidden rounded-full bg-stone-100 sm:order-last sm:col-span-2 dark:bg-stone-700">
-                <span className="block h-full rounded-full bg-orange-400" style={{ width: (100 * count) / Math.max(1, total) + "%" }} />
+            <button key={key} aria-pressed={selected === key} disabled={!count && selected !== key}
+              onClick={() => onChange(selected === key ? "all" : key)}
+              className="min-w-0 rounded-xl py-1 text-left text-muted-foreground transition-colors enabled:hover:text-focus-accent aria-pressed:text-focus-accent">
+              <span className="flex flex-wrap items-baseline justify-between gap-1">
+                {label} <strong className="text-sm font-semibold">{count}</strong>
               </span>
-              <span className="text-right font-semibold tabular-nums">{count} 个</span>
+              <span className="mt-2 block h-1.5 overflow-hidden rounded-full bg-surface-sunken">
+                <span className="block h-full rounded-full bg-status-warning-dot" style={{ width: (100 * count) / Math.max(1, total) + "%" }} />
+              </span>
             </button>
           );
         })}
-      </div>
-      <div className="flex flex-wrap items-center gap-2 text-xs">
-        {recoveryExtras.map(({ key, label }) => (
-          <button
-            key={key}
-            type="button"
-            aria-pressed={selected === key}
-            disabled={!counts.get(key) && selected !== key}
-            onClick={() => onChange(selected === key ? "all" : key)}
-            className={cn(
-              "rounded-full border px-2.5 py-1 tabular-nums disabled:opacity-60",
-              selected === key ? "border-orange-400 text-orange-600" : "border-stone-200 enabled:hover:border-stone-400",
-            )}
-          >
-            {label} {counts.get(key) ?? 0} 个
-          </button>
-        ))}
-        <span className="text-stone-500 sm:ml-auto">按预计恢复时间累计，实际额度以刷新为准</span>
       </div>
     </section>
   );
@@ -331,7 +305,7 @@ function readJwtExpiresAt(token?: string | null) {
 function formatTokenExpiry(token?: string | null) {
   const expiresAt = readJwtExpiresAt(token);
   if (!expiresAt) {
-    return { absolute: "—", relative: "", tone: "text-stone-400" };
+    return { absolute: "—", relative: "", tone: "text-muted-foreground" };
   }
 
   const date = new Date(expiresAt);
@@ -350,10 +324,10 @@ function formatTokenExpiry(token?: string | null) {
           : `剩余 ${minutes}m`;
   const tone =
     diffMs <= 0
-      ? "text-rose-500"
+      ? "text-status-danger-fg"
       : diffMs < 24 * 60 * 60 * 1000
-        ? "text-amber-600"
-        : "text-stone-500";
+        ? "text-status-warning-fg"
+        : "text-muted-foreground";
 
   const pad = (num: number) => String(num).padStart(2, "0");
   const absolute = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
@@ -366,12 +340,6 @@ function maskToken(token?: string) {
   if (!token) return "—";
   if (token.length <= 12) return token;
   return `${token.slice(0, 4)}...${token.slice(-4)}`;
-}
-
-function truncateEmail(email?: string | null) {
-  const value = (email ?? "").trim();
-  if (!value) return "";
-  return value.length <= 8 ? value : `${value.slice(0, 8)}…`;
 }
 
 function downloadTokens(accounts: Account[]) {
@@ -413,6 +381,10 @@ function displayAccountSource(account: Account) {
     return "web";
   }
   return source;
+}
+
+function refreshAccountsSummary() {
+  window.dispatchEvent(new Event("accounts-summary-refresh"));
 }
 
 function AccountsPageContent() {
@@ -618,6 +590,7 @@ function AccountsPageContent() {
       setDeleteRequest(null);
       setAccounts(data.items);
       setSelectedIds((prev) => prev.filter((id) => data.items.some((item) => item.access_token === id)));
+      refreshAccountsSummary();
       toast.success(`删除 ${data.removed ?? 0} 个账户`);
     } catch (error) {
       const message = error instanceof Error ? error.message : "删除账户失败";
@@ -651,11 +624,9 @@ function AccountsPageContent() {
       try {
         const { progress_id } = await refreshAccounts(accessTokens);
         // 单账号：轮询等待完成
-        await pollRefreshProgress(progress_id, (progress) => {
-          if (progress.done && progress.result) {
-            applyRefresh(progress.result);
-          }
-        });
+        const result = await pollRefreshProgress(progress_id);
+        applyRefresh(result);
+        refreshAccountsSummary();
       } catch (error) {
         const message = error instanceof Error ? error.message : "刷新账户失败";
         toast.error(message);
@@ -790,6 +761,7 @@ function AccountsPageContent() {
         setTimeout(() => setProgress({ visible: false, current: 0, total: 0, message: "", email: "" }), 800);
       }
 
+      refreshAccountsSummary();
       if ((data.errors ?? []).length > 0) {
         const firstError = data.errors?.[0]?.error;
         toast.error(
@@ -808,11 +780,8 @@ function AccountsPageContent() {
     }
   };
 
-  const pollRefreshProgress = async (
-    progressId: string,
-    onUpdate: (p: RefreshProgressResponse) => void,
-  ): Promise<void> => {
-    return new Promise<void>((resolve, reject) => {
+  const pollRefreshProgress = (progressId: string) => {
+    return new Promise<AccountRefreshResponse>((resolve, reject) => {
       const timer = setInterval(async () => {
         try {
           const p = await fetchRefreshProgress(progressId);
@@ -820,9 +789,10 @@ function AccountsPageContent() {
             clearInterval(timer);
             if (p.error) {
               reject(new Error(p.error));
+            } else if (p.result) {
+              resolve(p.result);
             } else {
-              onUpdate(p);
-              resolve();
+              reject(new Error("刷新结果为空"));
             }
           }
         } catch (err) {
@@ -947,6 +917,7 @@ function AccountsPageContent() {
       });
       setTimeout(() => setProgress({ visible: false, current: 0, total: 0, message: "", email: "" }), 800);
 
+      refreshAccountsSummary();
       toast.success(`恢复流程已全部完成`);
     } catch (error) {
       setProgress({ visible: false, current: 0, total: 0, message: "", email: "" });
@@ -997,6 +968,7 @@ function AccountsPageContent() {
       setAccounts(data.items);
       setSelectedIds((prev) => prev.filter((id) => data.items.some((item) => item.access_token === id)));
       setEditingAccount(null);
+      refreshAccountsSummary();
       toast.success("账号信息已更新");
     } catch (error) {
       const message = error instanceof Error ? error.message : "更新账号失败";
@@ -1026,81 +998,72 @@ function AccountsPageContent() {
     [accounts],
   );
 
+  const busy = isLoading || isRefreshing || isDeleting || isRelogining || isUpdating;
+  const selectionBox = (account: Account) => (
+    <Checkbox aria-label={`选择 ${account.email || "账号"}`} checked={selectedIds.includes(account.access_token)}
+      onCheckedChange={(checked) => setSelectedIds((prev) => checked
+        ? Array.from(new Set([...prev, account.access_token]))
+        : prev.filter((token) => token !== account.access_token))} />
+  );
+  useBottomRegionMode(selectedTokens.length > 0 ? "selection" : null);
+  const bottomMode = useBottomRegion();
+  const liveSummary = refreshSummary ?? summary;
+
   return (
-    <>
-      <section className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-        <div className="space-y-1">
-          <div className="text-xs font-semibold tracking-[0.18em] text-stone-500 uppercase">
-            Account Pool
-          </div>
-          <h1 className="text-2xl font-semibold tracking-tight">号池管理</h1>
+    <div className={cn("mx-auto max-w-[1180px] px-4 pt-6 pb-20 tabular-nums sm:px-6 lg:px-10 lg:pt-10", selectedTokens.length && "pb-[calc(6rem+env(safe-area-inset-bottom))]")}>
+      <header className="mb-7 flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="apple-title text-[28px] leading-[1.12] font-semibold sm:text-[38px]">号池管理</h1>
+          <p className="mt-2 text-sm text-muted-foreground tabular-nums">
+            共 {liveSummary.total} 个账号 · 可用额度 {liveSummary.quota} · 限流 {liveSummary.limited}
+          </p>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="outline"
-            className="h-10 rounded-xl border-stone-200 bg-white/80 px-4 text-stone-700 hover:bg-white"
-            onClick={() => void loadAccounts()}
-            disabled={isLoading || isRefreshing || isDeleting}
-          >
-            <RefreshCw className={cn("size-4", isLoading ? "animate-spin" : "")} />
-            刷新
+        <div className="flex items-center gap-2">
+          <Button variant="secondary" disabled={busy} onClick={() => void loadAccounts()}>
+            <RefreshCw className={isLoading ? "animate-spin" : ""} />刷新
           </Button>
-          <Button
-            variant="outline"
-            className="h-10 rounded-xl border-stone-200 bg-white/80 px-4 text-stone-700 hover:bg-white"
-            onClick={() => void handleRefreshAccounts(accounts.map((item) => item.access_token))}
-            disabled={isLoading || isRefreshing || isDeleting || accounts.length === 0}
-          >
-            <RefreshCw className={cn("size-4", isRefreshing ? "animate-spin" : "")} />
-            一键刷新所有账号信息和额度
-          </Button>
-          <AccountImportDialog
-            disabled={isLoading || isRefreshing || isDeleting}
-            onImported={(items) => {
-              setAccounts(items);
-              setSelectedIds([]);
-              setPage(1);
-            }}
-          />
-          <Button
-            variant="outline"
-            className="h-10 rounded-xl border-stone-200 bg-white/80 px-4 text-stone-700 hover:bg-white"
-            onClick={() => downloadAbnormalAccounts(abnormalAccounts)}
-            disabled={abnormalAccounts.length === 0}
-            title="仅导出含完整 账号----密码----2FA 的异常账号"
-          >
-            <Download className="size-4" />
-            导出异常账号 ({abnormalAccounts.length})
-          </Button>
-          <Button
-            variant="outline"
-            className="h-10 rounded-xl border-stone-200 bg-white/80 px-4 text-stone-700 hover:bg-white"
-            onClick={() => downloadTokens(accounts)}
-            disabled={accounts.length === 0}
-          >
-            <Download className="size-4" />
-            导出全部 Token
-          </Button>
+          <Popover>
+            <PopoverTrigger asChild><Button variant="secondary" size="icon" aria-label="号池更多操作"><Ellipsis /></Button></PopoverTrigger>
+            <PopoverContent align="end" className={menuStyle}>
+              <PopoverClose asChild><Button variant="ghost" disabled={busy || !accounts.length} onClick={() => void handleRefreshAccounts(accounts.map(a => a.access_token))}><RefreshCw />一键刷新所有账号信息和额度</Button></PopoverClose>
+              <PopoverClose asChild><Button variant="ghost" disabled={!abnormalAccounts.length} onClick={() => downloadAbnormalAccounts(abnormalAccounts)}><Download />导出异常账号 ({abnormalAccounts.length})</Button></PopoverClose>
+              <PopoverClose asChild><Button variant="ghost" disabled={!accounts.length} onClick={() => downloadTokens(accounts)}><Download />导出全部 Token</Button></PopoverClose>
+              <PopoverClose asChild><Button variant="ghost" className="text-status-danger-fg" disabled={busy || !abnormalTokens.length} onClick={() => setDeleteRequest({scope:"abnormal",tokens:abnormalTokens})}><Trash2 />移除全池异常账号 ({abnormalTokens.length})</Button></PopoverClose>
+            </PopoverContent>
+          </Popover>
+          <AccountImportDialog disabled={busy} onImported={(items) => {
+            refreshAccountsSummary();
+            setAccounts(items);
+            setSelectedIds([]);
+            setPage(1);
+          }} />
         </div>
-      </section>
-
+      </header>
+      {selectedTokens.length > 0 && bottomMode === "selection" && (
+        <div className="liquid-dock fixed inset-x-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-40 flex items-center justify-between gap-1 rounded-full px-5 py-2.5 text-sm whitespace-nowrap max-md:px-3 max-md:text-xs max-md:[&_button]:px-2 md:inset-x-auto md:bottom-5 md:left-1/2 md:-translate-x-1/2 md:gap-3">
+          <span>已选 {selectedTokens.length}</span>
+          <Button size="sm" variant="ghost" disabled={busy || selectedTokens.some(token => refreshingTokens.has(token))} onClick={() => void handleRefreshAccounts(selectedTokens)}>刷新<span className="hidden md:inline">选中</span></Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void handleReLogin(selectedTokens)}><span className="md:hidden">恢复</span><span className="hidden md:inline">尝试恢复异常</span></Button>
+          <Button size="sm" variant="ghost" className="text-status-danger-fg" disabled={busy} onClick={() => setDeleteRequest({scope:"selected",tokens:selectedTokens})}>删除<span className="hidden md:inline">所选</span></Button>
+          <Button size="sm" variant="ghost" onClick={() => setSelectedIds([])}>取消<span className="hidden md:inline">选择</span></Button>
+        </div>
+      )}
       {/* 进度条 */}
       {progress.visible && (
-        <div className="overflow-hidden rounded-2xl border border-stone-200 bg-white/90 shadow-sm">
-          <div className="px-4 py-3">
+        <div className="bento-card mb-6 overflow-hidden">
+          <div className="px-5 py-4 sm:px-6">
             <div className="flex items-center justify-between text-sm">
-              <span className="text-stone-600">
+              <span className="min-w-0 truncate text-muted-foreground">
                 {progress.message}
-                {progress.email && <span className="ml-1 font-medium text-stone-700">{progress.email}</span>}
+                {progress.email && <span className="ml-1 font-medium text-foreground">{progress.email}</span>}
               </span>
-              <span className="font-medium text-stone-700">
+              <span className="font-medium text-foreground">
                 {progress.current}/{progress.total}
               </span>
             </div>
-            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-stone-100">
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-sunken">
               <div
-                className="h-full rounded-full bg-gradient-to-r from-amber-400 to-orange-500 transition-all duration-300 ease-out"
+                className="h-full rounded-full bg-primary transition-[width] duration-200"
                 style={{ width: `${progress.total > 0 ? (progress.current / progress.total) * 100 : 0}%` }}
               />
             </div>
@@ -1109,7 +1072,7 @@ function AccountsPageContent() {
       )}
 
       <Dialog open={Boolean(deleteRequest)} onOpenChange={(open) => { if (!open && !isDeleting) setDeleteRequest(null); }}>
-        <DialogContent showCloseButton={false} className="rounded-2xl p-6">
+        <DialogContent showCloseButton={false} className="gap-5">
           <DialogHeader>
             <DialogTitle>{deleteRequest?.scope === "abnormal" ? "移除全池异常账号" : "确认删除账户"}</DialogTitle>
             <DialogDescription>
@@ -1119,7 +1082,7 @@ function AccountsPageContent() {
               共 {deleteRequest?.tokens.length} 个，删除后无法撤销。
             </DialogDescription>
           </DialogHeader>
-          <div className="break-all text-sm text-stone-600">
+          <div className="break-all text-sm text-muted-foreground">
             {deleteRequest?.tokens.slice(0, 3).map((token) =>
               accounts.find((item) => item.access_token === token)?.email || "（无邮箱）"
             ).join("、")}
@@ -1127,7 +1090,7 @@ function AccountsPageContent() {
           </div>
           <DialogFooter>
             <Button variant="outline" disabled={isDeleting} onClick={() => setDeleteRequest(null)}>取消</Button>
-            <Button className="bg-rose-600 text-white hover:bg-rose-700" disabled={isDeleting} onClick={() => void confirmDelete()}>
+            <Button variant="destructive" disabled={isDeleting} onClick={() => void confirmDelete()}>
               {isDeleting ? "删除中…" : "确认删除"}
             </Button>
           </DialogFooter>
@@ -1135,18 +1098,18 @@ function AccountsPageContent() {
       </Dialog>
 
       <Dialog open={Boolean(editingAccount)} onOpenChange={(open) => (!open ? setEditingAccount(null) : null)}>
-        <DialogContent showCloseButton={false} className="rounded-2xl p-6">
+        <DialogContent showCloseButton={false} className="gap-5">
           <DialogHeader className="gap-2">
             <DialogTitle>编辑账户</DialogTitle>
             <DialogDescription className="text-sm leading-6">
-              手动修改账号状态和专属代理。
+              <span className="break-all">{editingAccount?.email || "手动修改账号状态和专属代理"}</span>
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
             <div className="space-y-2">
-              <label className="text-sm font-medium text-stone-700">状态</label>
+              <label className="text-sm font-medium text-foreground">状态</label>
               <Select value={editStatus} onValueChange={(value) => setEditStatus(value as AccountStatus)}>
-                <SelectTrigger className="h-11 rounded-xl border-stone-200 bg-white">
+                <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1161,17 +1124,16 @@ function AccountsPageContent() {
               </Select>
             </div>
             <div className="space-y-2">
-              <label className="text-sm font-medium text-stone-700">账号代理</label>
+              <label className="text-sm font-medium text-foreground">账号代理</label>
               <div className="flex flex-col gap-2 sm:flex-row">
                 <Input
                   value={editProxy}
                   onChange={(event) => setEditProxy(event.target.value)}
                   placeholder="留空走全局代理，例如 http://127.0.0.1:7890"
-                  className="h-11 rounded-xl border-stone-200 bg-white"
                 />
                 <Button
                   variant="outline"
-                  className="h-11 rounded-xl border-stone-200 bg-white px-4 text-stone-700 sm:w-24"
+                  className="h-11 sm:w-24"
                   onClick={() => void handleTestAccountProxy()}
                   disabled={isTestingProxy}
                 >
@@ -1184,14 +1146,14 @@ function AccountsPageContent() {
           <DialogFooter className="pt-2">
             <Button
               variant="secondary"
-              className="h-10 rounded-xl bg-stone-100 px-5 text-stone-700 hover:bg-stone-200"
+              className="h-10 px-5"
               onClick={() => setEditingAccount(null)}
               disabled={isUpdating}
             >
               取消
             </Button>
             <Button
-              className="h-10 rounded-xl bg-stone-950 px-5 text-white hover:bg-stone-800"
+              className="h-10 px-5"
               onClick={() => void handleUpdateAccount()}
               disabled={isUpdating}
             >
@@ -1202,11 +1164,10 @@ function AccountsPageContent() {
         </DialogContent>
       </Dialog>
 
-      <section className="space-y-3">
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+      <section aria-label="号池概览">
+        <div className="mb-6 grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-6">
           {metricCards.map((item) => {
-            const Icon = item.icon;
-            const value = (refreshSummary ?? summary)[item.key];
+            const value = liveSummary[item.key];
             const reset = item.filter === "all";
             const selected = statusFilter === item.filter && (!reset || (!query && typeFilter === "all"));
             return (
@@ -1224,18 +1185,13 @@ function AccountsPageContent() {
                   setStatusFilter(selected ? "all" : item.filter);
                   setPage(1);
                 }}
-                className={cn(
-                  "min-w-0 rounded-2xl border bg-white/90 p-4 text-left shadow-sm transition hover:border-stone-300 focus-visible:ring-2",
-                  selected ? "border-stone-400 ring-1 ring-stone-200" : "border-white/80",
-                )}
+                className={cn("bento-card flex min-w-0 flex-col gap-3 p-4 text-left transition-[transform,box-shadow] hover:-translate-y-0.5 sm:p-5",
+                  selected && "ring-2 ring-focus-accent")}
               >
-                <span className="mb-3 flex items-center justify-between text-xs font-medium text-stone-500">
-                  {item.label}
-                  <Icon className={cn("size-4", selected ? item.color : "text-stone-400")} />
+                <span className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <span aria-hidden="true" className={cn("size-2 rounded-full", item.dot)} />{item.label}
                 </span>
-                <span className={cn("break-all text-[1.75rem] font-semibold tracking-tight tabular-nums", item.color)}>
-                  {value}
-                </span>
+                <span className="text-[26px] leading-none font-semibold tracking-[-0.03em] break-all tabular-nums sm:text-[30px]">{value}</span>
               </button>
             );
           })}
@@ -1249,9 +1205,9 @@ function AccountsPageContent() {
           }}
         />
         {comparison && (
-          <div role="status" className="rounded-2xl border border-stone-200 bg-white/90 px-4 py-3 text-xs text-stone-600">
+          <div role="status" className="bento-card mb-6 p-5 sm:p-6 text-xs text-muted-foreground">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span className="font-medium text-stone-800">最近一次刷新 · 全池变化</span>
+              <span className="font-medium text-foreground">最近一次刷新 · 全池变化</span>
               <span>{comparison.time}</span>
               <span>成功 {comparison.refreshed} 个，失败 {comparison.failed} 个</span>
               <button className="ml-auto hover:underline" type="button" onClick={() => setComparison(null)}>收起</button>
@@ -1262,63 +1218,26 @@ function AccountsPageContent() {
                 return (
                   <span key={key}>
                     {label} {comparison.before[key]} → {comparison.after[key]}
-                    {delta !== 0 && <strong className="ml-1 text-stone-900">({delta > 0 ? "+" : ""}{delta})</strong>}
+                    {delta !== 0 && <strong className="ml-1 text-foreground">({delta > 0 ? "+" : ""}{delta})</strong>}
                   </span>
                 );
               })}
             </div>
           </div>
         )}
-        <Card className="rounded-2xl border-white/80 bg-white/90 shadow-sm">
-          <CardContent className="p-4">
-            <div className="mb-3 text-sm font-medium text-stone-700">
-              系统可用模型
-              <span className="ml-1 text-stone-400">({availableModels.length})</span>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {availableModels.length > 0 ? (
-                availableModels.map((model) => (
-                  <button
-                    key={model.id}
-                    type="button"
-                    className="inline-flex cursor-pointer items-center rounded-full border border-stone-200 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 transition hover:border-stone-300 hover:bg-stone-50"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(model.id);
-                      toast.success("模型名已复制");
-                    }}
-                    title={`点击复制 ${model.id}`}
-                  >
-                    <img
-                      src="/openai.svg"
-                      alt=""
-                      aria-hidden="true"
-                      className="mr-1.5 size-3.5 shrink-0"
-                    />
-                    {model.id}
-                  </button>
-                ))
-              ) : isLoadingModels ? (
-                <span className="text-sm text-stone-400">正在加载模型列表...</span>
-              ) : (
-                <span className="text-sm text-stone-400">当前暂无可用模型</span>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-      </section>
-
-      <section className="space-y-4">
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-center gap-3">
-            <h2 className="text-lg font-semibold tracking-tight">账户列表</h2>
-            <Badge variant="secondary" className="rounded-lg bg-stone-200 px-2 py-0.5 text-stone-700">
-              {filteredAccounts.length}
-            </Badge>
+        <details className="bento-card mb-6 px-5 py-3.5 sm:px-6">
+          <summary className="cursor-pointer text-sm font-medium marker:text-muted-foreground">系统可用模型 · {isLoadingModels ? "加载中" : availableModels.length}</summary>
+          <div className="flex flex-wrap gap-2 pt-4">
+            {availableModels.map(({id}) => (
+              <button key={id} className="rounded-full bg-surface-sunken px-3 py-1 text-xs break-all hover:underline" onClick={() => copyValue(id)}>{id}</button>
+            ))}
           </div>
-
-          <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
-            <div className="relative min-w-[260px]">
-              <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-stone-400" />
+        </details>
+      </section>
+      <section className="bento-card overflow-hidden" aria-label="账号目录">
+        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] items-center gap-3 border-b border-border px-4 py-4 sm:px-6 md:grid-cols-[minmax(0,1fr)_140px_180px_auto] lg:grid-cols-[minmax(0,1fr)_150px_200px]">
+              <div className="relative col-span-full min-w-0 md:col-auto">
+              <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={query}
                 onChange={(event) => {
@@ -1326,7 +1245,7 @@ function AccountsPageContent() {
                   setPage(1);
                 }}
                 placeholder="搜索邮箱"
-                className="h-10 rounded-xl border-stone-200 bg-white/85 pl-10"
+                className="h-10 rounded-full border-0 bg-surface-sunken/70 pl-10"
               />
             </div>
             <Select
@@ -1336,7 +1255,7 @@ function AccountsPageContent() {
                 setPage(1);
               }}
             >
-              <SelectTrigger className="h-10 w-full rounded-xl border-stone-200 bg-white/85 lg:w-[150px]">
+                <SelectTrigger aria-label="账号类型" className="h-10 min-w-0 rounded-full border-0 bg-surface-sunken/70 px-3">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -1354,7 +1273,7 @@ function AccountsPageContent() {
                 setPage(1);
               }}
             >
-              <SelectTrigger className="h-10 w-full rounded-xl border-stone-200 bg-white/85 lg:w-[150px]">
+                <SelectTrigger aria-label="账号状态" className="h-10 min-w-0 rounded-full border-0 bg-surface-sunken/70 px-3">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -1369,103 +1288,110 @@ function AccountsPageContent() {
                 ))}
               </SelectContent>
             </Select>
+          <div className="col-span-full flex items-center justify-between gap-2 md:col-auto lg:hidden">
+            <label className="flex cursor-pointer items-center gap-2 text-xs whitespace-nowrap">
+                  <Checkbox checked={allCurrentSelected} onCheckedChange={(v) => toggleSelectAll(!!v)} />本页全选
+            </label>
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button variant="secondary" size="sm" aria-label="账号排序">
+                  <ArrowUpDown />{sort ? sortColumns.find(({ key }) => key === sort.key)?.label : "排序"}
+                  {sort && (sort.direction === "asc" ? " ↑" : " ↓")}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="grid w-56 gap-1 p-2">
+                {sortColumns.map(({ key, label }) => (
+                  <PopoverClose key={key} asChild>
+                    <Button variant="ghost" className="justify-between" onClick={() => {
+                      setSort({ key, direction: sort?.key === key && sort.direction === "desc" ? "asc" : "desc" });
+                      setPage(1);
+                    }}>
+                      {label}{sort?.key === key && (sort.direction === "asc" ? "升序" : "降序")}
+                    </Button>
+                  </PopoverClose>
+                ))}
+                <PopoverClose asChild>
+                  <Button variant="secondary" onClick={() => { setSort(null); setPage(1); }}>恢复默认排序</Button>
+                </PopoverClose>
+              </PopoverContent>
+            </Popover>
           </div>
-        </div>
+            </div>
 
         {isLoading && accounts.length === 0 ? (
-          <Card className="rounded-2xl border-white/80 bg-white/90 shadow-sm">
-            <CardContent className="flex flex-col items-center justify-center gap-3 px-6 py-14 text-center">
-              <div className="rounded-xl bg-stone-100 p-3 text-stone-500">
+            <div className="flex flex-col items-center justify-center gap-3 px-6 py-14 text-center">
+              <div className="rounded-full bg-surface-sunken p-3 text-muted-foreground">
                 <LoaderCircle className="size-5 animate-spin" />
               </div>
               <div className="space-y-1">
-                <p className="text-sm font-medium text-stone-700">正在加载账户</p>
-                <p className="text-sm text-stone-500">从后端同步账号列表和状态。</p>
-              </div>
-            </CardContent>
-          </Card>
-        ) : null}
-
-        <Card
-          className={cn(
-            "overflow-hidden rounded-2xl border-white/80 bg-white/90 shadow-sm",
-            isLoading && accounts.length === 0 ? "hidden" : "",
-          )}
-        >
-          <CardContent className="space-y-0 p-0">
-            <div className="flex flex-col gap-3 border-b border-stone-100 px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
-              <div className="flex flex-wrap items-center gap-2 text-sm text-stone-500">
-                <Button
-                  variant="ghost"
-                  className="h-8 rounded-lg px-3 text-stone-500 hover:bg-stone-100"
-                  onClick={() => void handleRefreshAccounts(selectedTokens)}
-                  disabled={selectedTokens.length === 0 || isRefreshing}
-                >
-                  {isRefreshing ? <LoaderCircle className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
-                  刷新选中账号信息和额度
-                </Button>
-                <Button
-                  variant="ghost"
-                  className="h-8 rounded-lg px-3 text-amber-600 hover:bg-amber-50 hover:text-amber-700"
-                  onClick={() => void handleReLogin(selectedTokens)}
-                  disabled={selectedTokens.length === 0 || isRelogining}
-                  title="尝试密码登录恢复账号"
-                >
-                  {isRelogining ? <LoaderCircle className="size-4 animate-spin" /> : <LogIn className="size-4" />}
-                  尝试恢复异常账号
-                </Button>
-                <Button
-                  variant="ghost"
-                  className="h-8 rounded-lg px-3 text-rose-500 hover:bg-rose-50 hover:text-rose-600"
-                  onClick={() => setDeleteRequest({ scope: "abnormal", tokens: abnormalTokens })}
-                  disabled={abnormalTokens.length === 0 || isDeleting}
-                >
-                  {isDeleting ? <LoaderCircle className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
-                  移除异常账号（全池 {abnormalTokens.length}）
-                </Button>
-                <Button
-                  variant="ghost"
-                  className="h-8 rounded-lg px-3 text-rose-500 hover:bg-rose-50 hover:text-rose-600"
-                  onClick={() => setDeleteRequest({ scope: "selected", tokens: selectedTokens })}
-                  disabled={selectedTokens.length === 0 || isDeleting}
-                >
-                  {isDeleting ? <LoaderCircle className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
-                  删除所选
-                </Button>
-                {selectedTokens.length > 0 ? (
-                  <span className="rounded-lg bg-stone-100 px-2.5 py-1 text-xs font-medium text-stone-600">
-                    已选择 {selectedTokens.length} 项
-                  </span>
-                ) : null}
+                <p className="text-sm font-medium text-foreground">正在加载账户</p>
+                <p className="text-sm text-muted-foreground">从后端同步账号列表和状态。</p>
               </div>
             </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[1000px] text-left">
-                <thead className="border-b border-stone-100 text-[11px] text-stone-400 uppercase tracking-[0.18em]">
+        ) : (
+          <div className="min-w-0">
+              <div className="divide-y divide-border lg:hidden">
+                {currentRows.map((account) => {
+                  const token = account.access_token;
+                  const count = account.abnormal_count ?? 0;
+                  const restore = account.restore_at && formatRestoreAt(account.restore_at, now);
+                  return (
+                    <div key={token} className="flex items-center gap-3 px-4 py-3.5">
+                      {selectionBox(account)}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-2">
+                          <button className="min-w-0 flex-1 truncate text-left text-sm font-medium" disabled={!account.email}
+                            onClick={() => account.email && copyValue(account.email)}>{account.email || "无邮箱"}</button>
+                          <strong className={cn("text-lg tabular-nums", account.quota <= 0 && "text-status-danger-fg")}>{formatQuota(account)}</strong>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                          <AccountState account={account} />
+                      <span className="max-w-full truncate rounded-full bg-surface-sunken px-2.5 py-0.5">{displayAccountType(account)} / {displayAccountSource(account)}</span>
+                          {restore && <span className="max-w-full truncate">{restore.absolute}</span>}
+                          <span className={count ? "text-status-danger-fg" : ""}>异常 {count}</span>
+                          <Popover>
+                            <PopoverTrigger asChild><Button className="ml-auto size-8" size="icon" variant="ghost" aria-label="账号操作"><Ellipsis /></Button></PopoverTrigger>
+                            <PopoverContent align="end" className={menuStyle}>
+                              <p className="break-all p-2 text-xs">{account.email || maskToken(token)}</p>
+                              <PopoverClose asChild><Button variant="ghost" disabled={busy} onClick={() => openEditDialog(account)}><Pencil />编辑状态与代理</Button></PopoverClose>
+                              <PopoverClose asChild><Button variant="ghost" onClick={() => copyValue(token)}><Copy />复制 Token</Button></PopoverClose>
+                              <PopoverClose asChild><Button variant="ghost" disabled={busy || refreshingTokens.has(token)} onClick={() => void handleRefreshAccounts([token])}><RefreshCw />刷新</Button></PopoverClose>
+                              {account.status === "异常" && <PopoverClose asChild><Button variant="ghost" disabled={busy} onClick={() => void handleReLogin([token])}><LogIn />尝试恢复异常</Button></PopoverClose>}
+                              <PopoverClose asChild><Button variant="ghost" className="text-status-danger-fg" disabled={busy} onClick={() => setDeleteRequest({scope:"single", tokens:[token]})}><Trash2 />删除</Button></PopoverClose>
+                            </PopoverContent>
+                          </Popover>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="thin-scroll hidden max-h-[65dvh] overflow-auto lg:block">
+                <table className="w-full text-left text-xs whitespace-nowrap tabular-nums [&_td:nth-child(n+6)]:text-right">
+                <thead className="sticky top-0 z-10 border-b border-border bg-surface text-xs text-muted-foreground">
                   <tr>
-                    <th className="w-12 px-4 py-3">
-                      <Checkbox
+                    <th className="w-12 pr-2 pl-6 py-3.5">
+                      <Checkbox aria-label="本页全选"
                         checked={allCurrentSelected}
                         onCheckedChange={(checked) => toggleSelectAll(Boolean(checked))}
                       />
                     </th>
-                    <th className="w-64 px-4 py-3">账号 / Token</th>
-                    <th className="w-28 px-4 py-3">类型</th>
-                    <th className="w-24 px-4 py-3">来源</th>
-                    <th className="w-24 px-4 py-3">状态</th>
+                    <th className="w-64 px-2 py-3.5">账号 / Token</th>
+                    <th className="w-28 px-2 py-3.5">类型</th>
+                    <th className="w-24 px-2 py-3.5">来源</th>
+                    <th className="w-24 px-2 py-3.5">状态</th>
                     {sortColumns.map(({ key, label, width }) => {
                       const direction = sort?.key === key ? sort.direction : null;
                       const next = direction === "desc" ? "asc" : direction === "asc" ? null : "desc";
                       return (
                         <th
                           key={key}
-                          className={cn(width, "px-4 py-3")}
+                          className={cn(width, "text-right px-2 py-3.5")}
                           aria-sort={direction === "asc" ? "ascending" : direction === "desc" ? "descending" : undefined}
                         >
                           <button
                             type="button"
-                            className={cn("inline-flex items-center gap-1 whitespace-nowrap hover:text-stone-700", direction && "text-stone-900")}
+                            className={cn("inline-flex items-center gap-1 whitespace-nowrap hover:text-foreground", direction && "text-foreground")}
                             onClick={() => {
                               setSort(next ? { key, direction: next } : null);
                               setPage(1);
@@ -1480,103 +1406,73 @@ function AccountsPageContent() {
                         </th>
                       );
                     })}
-                    <th className="w-24 px-4 py-3">操作</th>
+                    <th className="w-24 sticky right-0 bg-surface py-3.5 pr-4 pl-2">操作</th>
                   </tr>
                 </thead>
                 <tbody>
                   {currentRows.map((account) => {
-                    const status = statusMeta[account.status];
 
                     return (
                       <tr
                         key={account.access_token}
-                        className="border-b border-stone-100/80 text-sm text-stone-600 transition-colors hover:bg-stone-50/70"
+                        className="border-b border-border text-sm text-muted-foreground transition-colors hover:bg-surface-sunken/45"
                       >
-                        <td className="px-4 py-3">
-                          <Checkbox
-                            checked={selectedIds.includes(account.access_token)}
-                            onCheckedChange={(checked) => {
-                              setSelectedIds((prev) =>
-                                checked
-                                  ? Array.from(new Set([...prev, account.access_token]))
-                                  : prev.filter((item) => item !== account.access_token),
-                              );
-                            }}
-                          />
+                        <td className="pr-2 pl-6 py-3.5">
+                      {selectionBox(account)}
                         </td>
-                        <td className="px-4 py-3">
-                          <div className="max-w-[16rem] space-y-0.5">
+                        <td className="px-2 py-3.5">
+                          <div className="w-40 xl:w-44 space-y-0.5">
                             <div className="flex items-center gap-1">
                               <span
-                                className="truncate text-xs leading-5 text-stone-700"
+                                className="truncate text-xs leading-5 text-foreground"
                                 title={account.email || "（无邮箱）"}
                               >
-                                {truncateEmail(account.email) || "—"}
+                                {account.email || "—"}
                               </span>
                               <button
                                 type="button"
-                                className="rounded-lg p-1 text-stone-400 transition hover:bg-stone-100 hover:text-stone-700 disabled:opacity-40"
+                                className="rounded-full p-1 text-muted-foreground transition-colors hover:bg-surface-sunken hover:text-foreground disabled:opacity-40"
                                 title={account.email ? `复制邮箱 ${account.email}` : "无邮箱可复制"}
                                 aria-label="复制邮箱"
                                 disabled={!account.email}
-                                onClick={() => {
-                                  if (!account.email) return;
-                                  void navigator.clipboard.writeText(account.email);
-                                  toast.success("邮箱已复制");
-                                }}
+                            onClick={() => account.email && copyValue(account.email)}
                               >
                                 <Copy className="size-3.5" />
                               </button>
                             </div>
                             <div className="flex items-center gap-1">
                               <span
-                                className="truncate font-mono text-[11px] leading-5 text-stone-400"
+                                className="truncate font-mono text-xs leading-5 text-muted-foreground"
                                 title={account.access_token}
                               >
                                 {maskToken(account.access_token)}
                               </span>
                               <button
                                 type="button"
-                                className="rounded-lg p-1 text-stone-400 transition hover:bg-stone-100 hover:text-stone-700"
+                                className="rounded-full p-1 text-muted-foreground transition-colors hover:bg-surface-sunken hover:text-foreground"
                                 title="复制 token"
                                 aria-label="复制 token"
-                                onClick={() => {
-                                  void navigator.clipboard.writeText(account.access_token);
-                                  toast.success("token 已复制");
-                                }}
+                            onClick={() => void copyValue(account.access_token)}
                               >
                                 <Copy className="size-3.5" />
                               </button>
                             </div>
                           </div>
                         </td>
-                        <td className="px-4 py-3">
-                          <Badge variant="secondary" className="rounded-md bg-stone-100 text-stone-700">
+                        <td className="px-2 py-3.5">
+                          <span className="rounded-full bg-surface-sunken px-2.5 py-0.5 text-xs text-muted-foreground">
                             {displayAccountType(account)}
-                          </Badge>
+                          </span>
                         </td>
-                        <td className="px-4 py-3">
-                          <Badge variant="outline" className="rounded-md border-stone-200 text-stone-600">
+                        <td className="px-2 py-3.5">
+                          <span className="rounded-full bg-surface-sunken px-2.5 py-0.5 text-xs text-muted-foreground">
                             {displayAccountSource(account)}
-                          </Badge>
+                          </span>
                         </td>
-                        <td className="px-4 py-3">
-                          <Badge
-                            variant={status.badge}
-                            className={cn(
-                              "inline-flex items-center gap-1 rounded-md px-2 py-1",
-                              account.status === "异常" && "cursor-help",
-                            )}
-                            title={
-                              account.status === "异常"
-                                ? accountStatusTitle(account) || "暂无异常原因"
-                                : undefined
-                            }
-                          >
-                            {account.status}
-                          </Badge>
+                        <td className="px-2 py-3.5">
+                      <AccountState account={account} />
                         </td>
-                        <td className="px-4 py-3 text-xs leading-5 text-stone-500">
+                        <td className="px-2 py-3.5 text-xs leading-5 text-muted-foreground">
                           {(() => {
                             const time = createdTime(account.created_at);
                             if (time === null) return account.created_at?.slice(0, 10) || "—";
@@ -1585,27 +1481,25 @@ function AccountsPageContent() {
                             });
                           })()}
                         </td>
-                        <td className="px-4 py-3">
-                          <Badge variant="info" className="rounded-md">
-                            {formatQuota(account)}
-                          </Badge>
+                        <td className="px-2 py-3.5">
+                      <strong className={account.quota <= 0 ? "text-status-danger-fg" : "text-foreground"}>{formatQuota(account)}</strong>
                         </td>
-                        <td className="px-4 py-3 text-xs leading-5 text-stone-500">
+                        <td className="px-2 py-3.5 text-xs leading-5 text-muted-foreground">
                           {(() => {
                             const restore = formatRestoreAt(account.restore_at, now);
                             return (
                               <div className="space-y-0.5">
-                                {restore.relative ? <div className="font-medium text-stone-700">{restore.relative}</div> : null}
+                                {restore.relative ? <div className="font-medium text-foreground">{restore.relative}</div> : null}
                                 <div>{restore.absolute}</div>
                               </div>
                             );
                           })()}
                         </td>
-                        <td className="px-4 py-3 text-xs leading-5 text-stone-500">
+                        <td className="px-2 py-3.5 text-xs leading-5 text-muted-foreground">
                           {(() => {
                             const expiry = formatTokenExpiry(account.access_token);
                             if (expiry.absolute === "—") {
-                              return <span className="text-stone-400">—</span>;
+                              return <span className="text-muted-foreground">—</span>;
                             }
                             return (
                               <div className="space-y-0.5">
@@ -1615,15 +1509,15 @@ function AccountsPageContent() {
                             );
                           })()}
                         </td>
-                        <td className="px-4 py-3">
+                        <td className="px-2 py-3.5">
                           {(() => {
                             const inflight = account.image_inflight ?? 0;
                             return (
                               <span
                                 className={
                                   inflight > 0
-                                    ? "font-semibold text-amber-600"
-                                    : "text-stone-400"
+                                    ? "font-semibold text-status-warning-fg"
+                                    : "text-muted-foreground"
                                 }
                                 title={
                                   inflight > 0
@@ -1636,20 +1530,17 @@ function AccountsPageContent() {
                             );
                           })()}
                         </td>
-                        <td className="px-4 py-3 text-stone-500">{account.success}</td>
-                        <td className="px-4 py-3 text-stone-500">{account.fail}</td>
-                        <td className="px-4 py-3">
+                        <td className="px-2 py-3.5 text-muted-foreground">{account.success}</td>
+                        <td className="px-2 py-3.5 text-muted-foreground">{account.fail}</td>
+                        <td className="px-2 py-3.5">
                           {(() => {
                             const count = account.abnormal_count ?? 0;
                             return (
                               <span
                                 className={cn(
                                   "tabular-nums",
-                                  count >= 3
-                                    ? "font-semibold text-rose-600"
-                                    : count > 0
-                                      ? "font-medium text-amber-600"
-                                      : "text-stone-400",
+                                count > 0 ? "font-medium text-status-danger-fg"
+                                      : "text-muted-foreground",
                                 )}
                                 title={`该邮箱累计进入异常状态 ${count} 次（换新 Token 重新导入不会清零）`}
                               >
@@ -1658,27 +1549,27 @@ function AccountsPageContent() {
                             );
                           })()}
                         </td>
-                        <td className="px-4 py-3">
-                          <div className="flex items-center gap-1 text-stone-400">
+                        <td className="sticky right-0 bg-surface py-3.5 pr-4 pl-2">
+                          <div className="flex items-center gap-1 text-muted-foreground">
                             <button
-                              type="button"
-                              className="rounded-lg p-2 transition hover:bg-stone-100 hover:text-stone-700"
+                              type="button" aria-label="编辑账号"
+                              className="rounded-full p-2 transition-colors hover:bg-surface-sunken hover:text-foreground"
                               onClick={() => openEditDialog(account)}
                               disabled={isUpdating}
                             >
                               <Pencil className="size-4" />
                             </button>
                             <button
-                              type="button"
-                              className="rounded-lg p-2 transition hover:bg-stone-100 hover:text-stone-700"
+                              type="button" aria-label="刷新账号"
+                              className="rounded-full p-2 transition-colors hover:bg-surface-sunken hover:text-foreground"
                               onClick={() => void handleRefreshAccounts([account.access_token])}
                               disabled={isRefreshing || refreshingTokens.has(account.access_token)}
                             >
                               <RefreshCw className={cn("size-4", (isRefreshing || refreshingTokens.has(account.access_token)) ? "animate-spin" : "")} />
                             </button>
                             <button
-                              type="button"
-                              className="rounded-lg p-2 transition hover:bg-rose-50 hover:text-rose-500"
+                              type="button" aria-label="删除账号"
+                              className="rounded-full p-2 transition-colors hover:bg-accent hover:text-status-danger-fg"
                               onClick={() => setDeleteRequest({ scope: "single", tokens: [account.access_token] })}
                               disabled={isDeleting}
                             >
@@ -1691,29 +1582,28 @@ function AccountsPageContent() {
                   })}
                 </tbody>
               </table>
-
+              </div>
               {!isLoading && currentRows.length === 0 ? (
                 <div className="flex flex-col items-center justify-center gap-3 px-6 py-14 text-center">
-                  <div className="rounded-xl bg-stone-100 p-3 text-stone-500">
+                  <div className="rounded-full bg-surface-sunken p-3 text-muted-foreground">
                     <Search className="size-5" />
                   </div>
                   <div className="space-y-1">
-                    <p className="text-sm font-medium text-stone-700">没有匹配的账户</p>
-                    <p className="text-sm text-stone-500">调整筛选条件或搜索关键字后重试。</p>
+                    <p className="text-sm font-medium text-foreground">没有匹配的账户</p>
+                    <p className="text-sm text-muted-foreground">调整筛选条件或搜索关键字后重试。</p>
                   </div>
                 </div>
               ) : null}
-            </div>
 
-            <div className="border-t border-stone-100 px-4 py-4">
-              <div className="flex items-center justify-center gap-3 overflow-x-auto whitespace-nowrap">
-                <div className="shrink-0 text-sm text-stone-500">
+            <div className="border-t border-border px-4 py-4 sm:px-6">
+              <div className="flex items-center flex-wrap justify-center gap-2 whitespace-nowrap">
+                <div className="max-w-full text-sm whitespace-normal sm:mr-auto text-muted-foreground">
                 显示第 {filteredAccounts.length === 0 ? 0 : startIndex + 1} -{" "}
                 {Math.min(startIndex + Number(pageSize), filteredAccounts.length)} 条，共{" "}
                 {filteredAccounts.length} 条
                 </div>
 
-                <span className="shrink-0 text-sm leading-none text-stone-500">
+                <span className="shrink-0 text-sm leading-none text-muted-foreground">
                   {safePage} / {pageCount} 页
                 </span>
                 <Select
@@ -1723,7 +1613,7 @@ function AccountsPageContent() {
                     setPage(1);
                   }}
                 >
-                  <SelectTrigger className="h-10 w-[108px] shrink-0 rounded-lg border-stone-200 bg-white text-sm leading-none">
+                  <SelectTrigger className="h-9 w-[112px] shrink-0 rounded-full border-0 bg-surface-sunken/70 text-sm leading-none">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -1736,7 +1626,7 @@ function AccountsPageContent() {
                 <Button
                   variant="outline"
                   size="icon"
-                  className="size-10 shrink-0 rounded-lg border-stone-200 bg-white"
+                  className="size-8"
                   disabled={safePage <= 1}
                   onClick={() => setPage((prev) => Math.max(1, prev - 1))}
                 >
@@ -1744,19 +1634,14 @@ function AccountsPageContent() {
                 </Button>
                 {paginationItems.map((item, index) =>
                   item === "..." ? (
-                    <span key={`ellipsis-${index}`} className="px-1 text-sm text-stone-400">
+                    <span key={`ellipsis-${index}`} className="px-1 text-sm text-muted-foreground">
                       ...
                     </span>
                   ) : (
                     <Button
                       key={item}
                       variant={item === safePage ? "default" : "outline"}
-                      className={cn(
-                        "h-10 min-w-10 shrink-0 rounded-lg px-3",
-                        item === safePage
-                          ? "bg-stone-950 text-white hover:bg-stone-800"
-                          : "border-stone-200 bg-white text-stone-700",
-                      )}
+                      className="size-8 p-0"
                       onClick={() => setPage(item)}
                     >
                       {item}
@@ -1766,7 +1651,7 @@ function AccountsPageContent() {
                 <Button
                   variant="outline"
                   size="icon"
-                  className="size-10 shrink-0 rounded-lg border-stone-200 bg-white"
+                  className="size-8"
                   disabled={safePage >= pageCount}
                   onClick={() => setPage((prev) => Math.min(pageCount, prev + 1))}
                 >
@@ -1774,10 +1659,10 @@ function AccountsPageContent() {
                 </Button>
               </div>
             </div>
-          </CardContent>
-        </Card>
+          </div>
+        )}
       </section>
-    </>
+    </div>
   );
 }
 
@@ -1787,7 +1672,7 @@ export default function AccountsPage() {
   if (isCheckingAuth || !session || session.role !== "admin") {
     return (
       <div className="flex min-h-[40vh] items-center justify-center">
-        <LoaderCircle className="size-5 animate-spin text-stone-400" />
+        <LoaderCircle className="size-5 animate-spin text-muted-foreground" />
       </div>
     );
   }

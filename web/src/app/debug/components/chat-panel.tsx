@@ -129,21 +129,21 @@ export function ChatPanel() {
   };
 
   return (
-    <div className="grid h-full min-h-0 gap-8 lg:grid-cols-[360px_minmax(0,1fr)]">
-      <section className="flex min-h-0 flex-col lg:border-r lg:border-stone-200/70 lg:pr-8 dark:lg:border-white/10">
-        <div className="border-b border-stone-200/70 pb-3 dark:border-white/10">
-          <h2 className="text-sm font-medium text-stone-500 dark:text-stone-400">请求</h2>
+    <div className="bento-card grid min-w-0 gap-6 p-6 lg:grid-cols-[380px_minmax(0,1fr)]">
+      <section className="flex min-w-0 min-h-0 flex-col lg:border-r lg:border-border lg:pr-6">
+        <div className="border-b border-border pb-3">
+          <h2 className="font-semibold">请求</h2>
         </div>
         <div className="min-h-0 flex-1 space-y-4 overflow-auto pt-4">
           <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_160px]">
             <div className="space-y-2">
               <Label htmlFor="chat-model">Model</Label>
-              <Input id="chat-model" value={model} onChange={(event) => setModel(event.target.value)} className="rounded-md border-stone-200/70 bg-transparent shadow-none dark:border-white/10" />
+              <Input id="chat-model" value={model} onChange={(event) => setModel(event.target.value)} className="font-mono text-base md:text-sm" />
             </div>
             <div className="space-y-2">
               <Label htmlFor="chat-reasoning-effort">思考强度</Label>
               <Select value={reasoningEffort || "default"} onValueChange={(value) => setReasoningEffort(value === "default" ? "" : value)}>
-                <SelectTrigger id="chat-reasoning-effort" className="h-10 rounded-md border-stone-200/70 bg-transparent shadow-none dark:border-white/10">
+                <SelectTrigger id="chat-reasoning-effort" className="h-10 rounded-xl bg-surface-sunken/55">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -158,27 +158,27 @@ export function ChatPanel() {
           </div>
           <div className="space-y-2">
             <Label htmlFor="chat-input">Message</Label>
-            <Textarea id="chat-input" value={input} onChange={(event) => setInput(event.target.value)} className="min-h-32 rounded-md border-stone-200/70 bg-transparent shadow-none dark:border-white/10" />
+            <Textarea id="chat-input" value={input} onChange={(event) => setInput(event.target.value)} className="min-h-32 rounded-xl bg-surface-sunken/55 text-base md:text-sm" />
           </div>
           <div className="space-y-2">
             <Label htmlFor="chat-images">图片</Label>
-            <label htmlFor="chat-images" className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed border-stone-300 bg-stone-50/70 px-3 py-3 text-sm text-stone-600 transition hover:border-stone-400 hover:bg-stone-100 dark:border-white/10 dark:bg-white/[0.03] dark:text-stone-300 dark:hover:bg-white/[0.06]">
+            <label htmlFor="chat-images" className="flex cursor-pointer items-center justify-center gap-2 rounded-2xl border border-dashed border-border-strong bg-surface-sunken/40 px-3 py-3 text-sm text-muted-foreground transition hover:border-border-strong hover:bg-surface-sunken">
               <ImagePlus className="size-4" />
               选择图片
             </label>
-            <input id="chat-images" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple className="sr-only" onChange={(event) => {
+            <input id="chat-images" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple className="sr-only text-base md:text-sm" onChange={(event) => {
               void handleImagesChange(event.target.files);
               event.currentTarget.value = "";
             }} />
             {selectedImages.length ? (
               <div className="grid grid-cols-2 gap-2">
                 {selectedImages.map((image) => (
-                  <div key={image.id} className="group relative overflow-hidden rounded-md border border-stone-200 bg-white dark:border-white/10 dark:bg-white/[0.04]">
+                  <div key={image.id} className="group relative overflow-hidden rounded-xl bg-surface-sunken">
                     <img src={image.url} alt={image.name} className="aspect-square w-full object-cover" />
-                    <button type="button" aria-label={`移除 ${image.name}`} onClick={() => setSelectedImages((current) => current.filter((item) => item.id !== image.id))} className="absolute top-1 right-1 flex size-7 items-center justify-center rounded-md bg-white/90 text-stone-700 shadow-sm transition hover:bg-white dark:bg-stone-950/90 dark:text-stone-100">
+                    <button type="button" aria-label={`移除 ${image.name}`} onClick={() => setSelectedImages((current) => current.filter((item) => item.id !== image.id))} className="absolute top-1 right-1 flex size-7 items-center justify-center rounded-full bg-surface text-foreground transition hover:bg-surface">
                       <X className="size-4" />
                     </button>
-                    <div className="absolute inset-x-0 bottom-0 truncate bg-white/90 px-2 py-1 text-xs text-stone-600 dark:bg-stone-950/90 dark:text-stone-300">{image.name}</div>
+                    <div className="absolute inset-x-0 bottom-0 truncate bg-surface px-2 py-1 text-xs text-muted-foreground">{image.name}</div>
                   </div>
                 ))}
               </div>
@@ -193,29 +193,29 @@ export function ChatPanel() {
               清空
             </Button>
           </div>
-          {error ? <div className="rounded-md border border-rose-200 bg-rose-50/60 px-3 py-2 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/20 dark:text-rose-300">{error}</div> : null}
-          <Textarea value={raw ? pretty(raw) : "{\n  \"messages\": []\n}"} readOnly className="min-h-72 resize-none rounded-md border-stone-200/70 bg-stone-50/50 p-4 font-mono text-xs leading-5 text-stone-600 shadow-none dark:border-white/10 dark:bg-white/[0.03] dark:text-stone-300" />
+          {error ? <div className="rounded-xl bg-status-danger-fg/10 px-3 py-2 text-sm text-status-danger-fg">{error}</div> : null}
+          <Textarea value={raw ? pretty(raw) : "{\n  \"messages\": []\n}"} readOnly className="min-h-72 resize-none rounded-2xl border-0 bg-surface-sunken/70 p-4 font-mono leading-5 text-muted-foreground text-base md:text-sm" />
         </div>
       </section>
-      <section className="flex min-h-0 flex-col">
-        <div className="border-b border-stone-200/70 pb-3 dark:border-white/10">
-          <h2 className="text-sm font-medium text-stone-500 dark:text-stone-400">对话</h2>
+      <section className="flex min-w-0 min-h-0 flex-col">
+        <div className="border-b border-border pb-3">
+          <h2 className="font-semibold">对话</h2>
         </div>
-        <div className="min-h-0 flex-1 space-y-4 overflow-auto pt-4">
+        <div className="min-h-0 flex-1 mt-4 space-y-5 overflow-auto rounded-2xl bg-surface-sunken/70 p-4">
           {messages.length ? messages.map((message, index) => (
             <div key={`${message.role}-${index}`} className="space-y-1.5 text-sm">
-              <div className="text-xs font-medium uppercase tracking-wide text-stone-400 dark:text-stone-500">{message.role}</div>
+              <div className="text-xs font-medium text-subtle-foreground">{message.role}</div>
               {messageImages(message).length ? (
                 <div className="flex flex-wrap gap-2">
                   {messageImages(message).map((url, imageIndex) => (
-                    <img key={`${index}-${imageIndex}`} src={url} alt="" className="h-28 w-28 rounded-md border border-stone-200 object-cover dark:border-white/10" />
+                    <img key={`${index}-${imageIndex}`} src={url} alt="" className="h-28 w-28 rounded-xl object-cover" />
                   ))}
                 </div>
               ) : null}
-              {messageText(message) ? <div className="whitespace-pre-wrap leading-7 text-stone-700 dark:text-stone-300">{messageText(message)}</div> : null}
+              {messageText(message) ? <div className="whitespace-pre-wrap leading-7 text-foreground">{messageText(message)}</div> : null}
             </div>
           )) : (
-            <div className="flex h-full items-center justify-center text-sm text-stone-400 dark:text-stone-500">暂无对话消息</div>
+            <div className="flex h-full items-center justify-center text-sm text-subtle-foreground">暂无对话消息</div>
           )}
         </div>
       </section>

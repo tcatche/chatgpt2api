@@ -62,7 +62,7 @@ const PROMPT_ISSUE_REASONS: ErrorReason[] = [
   "no_image_generated",
   "reference_error",
 ];
-const FAIL_COUNT_PRESETS = [1, 2, 3, 5] as const;
+const FAIL_COUNT_PRESETS = [1, 3, 5, 10] as const;
 const BATCH_SEPARATOR_PATTERN = /\|{3,}|｜{3,}/;
 
 function reasonLabel(reason: string): string {
@@ -439,17 +439,17 @@ export function FailureManagerDialog({
           <DialogHeader className="shrink-0 gap-1">
             <div className="flex flex-wrap items-center gap-2 pr-8">
               <DialogTitle className="flex items-center gap-2 text-lg">
-                <AlertTriangle className="size-5 text-rose-500" />
+                <AlertTriangle className="size-5 text-status-danger-fg" />
                 失败管理
               </DialogTitle>
-              <span className="text-xs text-stone-500 tabular-nums">
+              <span className="text-xs text-muted-foreground tabular-nums">
                 全会话去重 {items.length} 条提示词 · 共 {totalFailedImages} 张失败图
               </span>
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="ml-auto h-7 rounded-full px-2.5 text-xs text-stone-500"
+                className="ml-auto h-7 rounded-full px-2.5 text-xs text-muted-foreground"
                 disabled={loading || busy}
                 onClick={() => void loadFailures()}
               >
@@ -457,31 +457,31 @@ export function FailureManagerDialog({
                 刷新
               </Button>
             </div>
-            <p className="text-xs leading-5 text-stone-500">
+            <p className="text-xs leading-5 text-muted-foreground">
               跨会话自动合并仅差空格/换行的相同提示词（仅统计当前保留的会话记录）。可按失败次数、出图情况与失败原因筛出顽固词，导出改写或安全清理（绝不动成功图；有生图任务进行中时暂禁清理）。
             </p>
           </DialogHeader>
 
           {cleanupBlockedByActiveTasks ? (
-            <div className="shrink-0 rounded-xl border border-amber-200 bg-amber-50/90 px-3 py-2 text-xs text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-200">
+            <div className="shrink-0 rounded-2xl border border-status-warning-fg/30 bg-status-warning-fg/10 px-3 py-2 text-xs text-status-warning-fg">
               当前有生图任务进行中，已暂停「清理失败记录」以避免并发冲突；仍可正常查看、标记和导出，待任务全部结束后点击刷新即可清理。
             </div>
           ) : null}
 
           {marksCorrupted ? (
-            <div className="shrink-0 rounded-xl border border-amber-200 bg-amber-50/90 px-3 py-2 text-xs text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-200">
+            <div className="shrink-0 rounded-2xl border border-status-warning-fg/30 bg-status-warning-fg/10 px-3 py-2 text-xs text-status-warning-fg">
               检测到排查标记数据存在异常，部分原有「待改写 / 已忽略」状态可能未正确显示，且为防止覆盖已拒绝写入新标记。
             </div>
           ) : null}
 
           {loadError ? (
-            <div className="flex shrink-0 items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50/90 px-3 py-2 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-200">
+            <div className="flex shrink-0 items-center justify-between gap-2 rounded-2xl border border-status-danger-fg/30 bg-status-danger-fg/10 px-3 py-2 text-xs text-status-danger-fg">
               <span className="truncate">加载失败记录出错：{loadError}（已暂停修改操作，避免误操作旧数据）</span>
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                className="h-6 shrink-0 rounded-md border-rose-300 px-2 text-xs text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:text-rose-200"
+                className="h-6 shrink-0 rounded-full border-status-danger-fg/30 px-2 text-xs text-status-danger-fg hover:bg-status-danger-fg/15"
                 disabled={loading || busy}
                 onClick={() => void loadFailures()}
               >
@@ -491,22 +491,22 @@ export function FailureManagerDialog({
           ) : null}
 
           {/* 筛选区 */}
-          <div className="max-h-[38dvh] shrink-0 space-y-2 overflow-y-auto rounded-xl border border-stone-200/80 bg-stone-50/70 p-3 text-xs sm:max-h-none sm:overflow-visible dark:border-white/10 dark:bg-white/5">
+          <div className="max-h-[38dvh] shrink-0 space-y-2 overflow-y-auto rounded-2xl border border-border bg-surface-sunken/60 p-3 text-xs sm:max-h-none sm:overflow-visible">
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative min-w-[180px] flex-1">
-                <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-stone-400" />
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-subtle-foreground" />
                 <Input
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="搜索提示词或会话名…"
-                  className="h-8 rounded-lg bg-white pr-7 pl-8 text-xs dark:bg-stone-900"
+                  className="h-8 rounded-full bg-surface pr-7 pl-8 text-xs"
                 />
                 {query ? (
                   <button
                     type="button"
                     aria-label="清空搜索"
                     onClick={() => setQuery("")}
-                    className="absolute top-1/2 right-2 -translate-y-1/2 text-stone-400 hover:text-stone-700"
+                    className="absolute top-1/2 right-2 -translate-y-1/2 text-subtle-foreground hover:text-foreground"
                   >
                     <X className="size-3.5" />
                   </button>
@@ -515,17 +515,17 @@ export function FailureManagerDialog({
 
               {/* 失败次数阈值 */}
               <div className="flex flex-wrap items-center gap-1">
-                <span className="text-stone-500">失败 ≥</span>
+                <span className="text-muted-foreground">失败 ≥</span>
                 {FAIL_COUNT_PRESETS.map((n) => (
                   <button
                     key={n}
                     type="button"
                     onClick={() => setMinFailCount(n)}
                     className={cn(
-                      "h-7 rounded-full border px-2 tabular-nums transition",
+                      "h-7 rounded-full border px-2 tabular-nums transition-colors",
                       safeMinFail === n
-                        ? "border-stone-900 bg-stone-900 text-white dark:border-white dark:bg-white dark:text-stone-900"
-                        : "border-stone-200 bg-white text-stone-600 hover:bg-stone-100 dark:border-white/15 dark:bg-stone-900 dark:text-stone-300",
+                        ? "border-focus-accent bg-primary text-primary-foreground"
+                        : "border-border bg-surface text-muted-foreground hover:bg-surface-sunken",
                     )}
                   >
                     {n}次
@@ -538,7 +538,7 @@ export function FailureManagerDialog({
                   value={minFailCount}
                   onChange={(e) => setMinFailCount(Math.max(1, Number(e.target.value) || 1))}
                   aria-label="自定义最少失败次数"
-                  className="h-7 w-14 rounded-lg bg-white px-2 text-center text-xs tabular-nums dark:bg-stone-900"
+                  className="h-7 w-14 rounded-full bg-surface px-2 text-center text-xs tabular-nums"
                 />
               </div>
             </div>
@@ -546,7 +546,7 @@ export function FailureManagerDialog({
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
               {/* 成功情况 */}
               <div className="flex items-center gap-1">
-                <span className="text-stone-500">出图：</span>
+                <span className="text-muted-foreground">出图：</span>
                 {([
                   ["all", "全部"],
                   ["never", "无成功记录"],
@@ -557,10 +557,10 @@ export function FailureManagerDialog({
                     type="button"
                     onClick={() => setSuccessFilter(key)}
                     className={cn(
-                      "h-6 rounded-full px-2 transition",
+                      "h-6 rounded-full px-2 transition-colors",
                       successFilter === key
-                        ? "bg-stone-900 text-white dark:bg-white dark:text-stone-900"
-                        : "text-stone-600 hover:bg-stone-200/70 dark:text-stone-300 dark:hover:bg-white/10",
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:bg-accent",
                     )}
                   >
                     {label}
@@ -570,7 +570,7 @@ export function FailureManagerDialog({
 
               {/* 排查标记 */}
               <div className="flex items-center gap-1">
-                <span className="text-stone-500">状态：</span>
+                <span className="text-muted-foreground">状态：</span>
                 {([
                   ["active", "未忽略"],
                   ["all", "全部"],
@@ -582,10 +582,10 @@ export function FailureManagerDialog({
                     type="button"
                     onClick={() => setMarkFilter(key)}
                     className={cn(
-                      "h-6 rounded-full px-2 transition",
+                      "h-6 rounded-full px-2 transition-colors",
                       markFilter === key
-                        ? "bg-stone-900 text-white dark:bg-white dark:text-stone-900"
-                        : "text-stone-600 hover:bg-stone-200/70 dark:text-stone-300 dark:hover:bg-white/10",
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:bg-accent",
                     )}
                   >
                     {label}
@@ -595,15 +595,15 @@ export function FailureManagerDialog({
 
               {/* 失败原因预设 */}
               <div className="flex flex-wrap items-center gap-1">
-                <span className="text-stone-500">原因：</span>
+                <span className="text-muted-foreground">原因：</span>
                 <button
                   type="button"
                   onClick={() => setReasonPreset("all")}
                   className={cn(
-                    "h-6 rounded-full px-2 transition",
+                    "h-6 rounded-full px-2 transition-colors",
                     reasonPreset === "all"
-                      ? "bg-stone-900 text-white dark:bg-white dark:text-stone-900"
-                      : "text-stone-600 hover:bg-stone-200/70 dark:text-stone-300 dark:hover:bg-white/10",
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:bg-accent",
                   )}
                 >
                   全部原因
@@ -613,10 +613,10 @@ export function FailureManagerDialog({
                   title="仅保留内容审核未通过、未生成图片、参考图异常；自动排除额度不足、无号、限流、网络、超时、用户终止及其他错误"
                   onClick={() => setReasonPreset("prompt_only")}
                   className={cn(
-                    "h-6 rounded-full px-2 transition",
+                    "h-6 rounded-full px-2 transition-colors",
                     reasonPreset === "prompt_only"
-                      ? "bg-rose-600 text-white"
-                      : "text-rose-700 hover:bg-rose-50 dark:text-rose-300 dark:hover:bg-rose-950/50",
+                      ? "bg-status-danger-fg text-surface"
+                      : "text-status-danger-fg hover:bg-status-danger-fg/10",
                   )}
                 >
                   疑似提示词问题
@@ -636,10 +636,10 @@ export function FailureManagerDialog({
                     }
                   }}
                   className={cn(
-                    "h-6 rounded-full px-2 transition",
+                    "h-6 rounded-full px-2 transition-colors",
                     reasonPreset === "custom"
-                      ? "bg-stone-900 text-white dark:bg-white dark:text-stone-900"
-                      : "text-stone-600 hover:bg-stone-200/70 dark:text-stone-300 dark:hover:bg-white/10",
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:bg-accent",
                   )}
                 >
                   自选原因
@@ -648,7 +648,7 @@ export function FailureManagerDialog({
             </div>
 
             {reasonPreset === "custom" && availableReasons.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5 border-t border-stone-200/70 pt-2 dark:border-white/10">
+              <div className="flex flex-wrap gap-1.5 border-t border-border pt-2">
                 {availableReasons.map(([reason, count]) => {
                   const checked = customReasons.has(reason);
                   return (
@@ -664,10 +664,10 @@ export function FailureManagerDialog({
                         });
                       }}
                       className={cn(
-                        "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition",
+                        "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors",
                         checked
-                          ? "border-stone-900 bg-stone-900 text-white dark:border-white dark:bg-white dark:text-stone-900"
-                          : "border-stone-200 bg-white text-stone-500 hover:bg-stone-100 dark:border-white/15 dark:bg-stone-900 dark:text-stone-400",
+                          ? "border-focus-accent bg-primary text-primary-foreground"
+                          : "border-border bg-surface text-muted-foreground hover:bg-surface-sunken",
                       )}
                     >
                       {reasonLabel(reason)}
@@ -681,7 +681,7 @@ export function FailureManagerDialog({
 
           {/* 批量操作条 */}
           <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs">
-            <label className="flex cursor-pointer items-center gap-2 font-medium text-stone-700 dark:text-stone-200">
+            <label className="flex cursor-pointer items-center gap-2 font-medium text-foreground">
               <Checkbox
                 checked={allFilteredSelected}
                 disabled={filteredRows.length === 0 || controlsDisabled || Boolean(loadError)}
@@ -690,7 +690,7 @@ export function FailureManagerDialog({
               全选当前结果（{filteredRows.length} 条）
             </label>
             {selectedRows.length > 0 ? (
-              <span className="text-stone-500 tabular-nums">已选 {selectedRows.length} 条</span>
+              <span className="text-muted-foreground tabular-nums">已选 {selectedRows.length} 条</span>
             ) : null}
 
             <div className="ml-auto flex flex-wrap items-center gap-1.5">
@@ -700,7 +700,7 @@ export function FailureManagerDialog({
                     type="button"
                     size="sm"
                     variant="outline"
-                    className="h-7 rounded-lg px-2.5 text-xs"
+                    className="h-7 rounded-full px-2.5 text-xs"
                     disabled={filteredRows.length === 0 || controlsDisabled}
                   >
                     <Download className="size-3.5" />
@@ -711,26 +711,26 @@ export function FailureManagerDialog({
                   <button
                     type="button"
                     onClick={() => handleExport("batch")}
-                    className="flex w-full flex-col rounded-lg px-2.5 py-2 text-left hover:bg-stone-100 dark:hover:bg-white/10"
+                    className="flex w-full flex-col rounded-xl px-2.5 py-2 text-left hover:bg-surface-sunken"
                   >
                     <span className="font-medium">导出提示词（||| 分隔）</span>
-                    <span className="text-[11px] text-stone-400">保留多行格式，改完可直贴回生图框</span>
+                    <span className="text-xs text-subtle-foreground">保留多行格式，改完可直贴回生图框</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => handleExport("lines")}
-                    className="flex w-full flex-col rounded-lg px-2.5 py-2 text-left hover:bg-stone-100 dark:hover:bg-white/10"
+                    className="flex w-full flex-col rounded-xl px-2.5 py-2 text-left hover:bg-surface-sunken"
                   >
                     <span className="font-medium">导出提示词（逐行 TXT）</span>
-                    <span className="text-[11px] text-stone-400">每条严格一行，内部换行转为空格</span>
+                    <span className="text-xs text-subtle-foreground">每条严格一行，内部换行转为空格</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => handleExport("json")}
-                    className="flex w-full flex-col rounded-lg px-2.5 py-2 text-left hover:bg-stone-100 dark:hover:bg-white/10"
+                    className="flex w-full flex-col rounded-xl px-2.5 py-2 text-left hover:bg-surface-sunken"
                   >
                     <span className="font-medium">导出汇总明细（JSON）</span>
-                    <span className="text-[11px] text-stone-400">含失败/成功次数、原因分布与原会话</span>
+                    <span className="text-xs text-subtle-foreground">含失败/成功次数、原因分布与原会话</span>
                   </button>
                 </PopoverContent>
               </Popover>
@@ -741,7 +741,7 @@ export function FailureManagerDialog({
                     type="button"
                     size="sm"
                     variant="outline"
-                    className="h-7 rounded-lg px-2 text-xs"
+                    className="h-7 rounded-full px-2 text-xs"
                     disabled={controlsDisabled || Boolean(loadError)}
                     onClick={() => void handleMark(selectedRows.map((r) => r.item.prompt_hash), "rewrite")}
                   >
@@ -752,7 +752,7 @@ export function FailureManagerDialog({
                     type="button"
                     size="sm"
                     variant="outline"
-                    className="h-7 rounded-lg px-2 text-xs"
+                    className="h-7 rounded-full px-2 text-xs"
                     disabled={controlsDisabled || Boolean(loadError)}
                     onClick={() => void handleMark(selectedRows.map((r) => r.item.prompt_hash), "ignored")}
                   >
@@ -763,7 +763,7 @@ export function FailureManagerDialog({
                     type="button"
                     size="sm"
                     variant="outline"
-                    className="h-7 rounded-lg border-rose-200 px-2.5 text-xs text-rose-600 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-300"
+                    className="h-7 rounded-full border-status-danger-fg/30 px-2.5 text-xs text-status-danger-fg hover:bg-status-danger-fg/10"
                     disabled={controlsDisabled || cleanupBlockedByActiveTasks || Boolean(loadError)}
                     title={cleanupBlockedByActiveTasks ? "当前有生图任务进行中，待任务全部结束后再清理" : undefined}
                     onClick={openCleanupConfirm}
@@ -779,21 +779,21 @@ export function FailureManagerDialog({
           {/* 列表区 */}
           <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1 [scrollbar-width:thin]">
             {loading && items.length === 0 ? (
-              <div className="flex h-40 items-center justify-center gap-2 text-sm text-stone-500">
+              <div className="flex h-40 items-center justify-center gap-2 text-sm text-muted-foreground">
                 <LoaderCircle className="size-4 animate-spin" />
                 正在汇总全会话失败记录…
               </div>
             ) : loadError && items.length === 0 ? (
-              <div className="flex h-40 flex-col items-center justify-center gap-2 text-sm text-stone-500">
+              <div className="flex h-40 flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
                 <span>暂时无法获取失败记录，请点击重试</span>
               </div>
             ) : filteredRows.length === 0 ? (
-              <div className="flex h-40 flex-col items-center justify-center gap-1 text-sm text-stone-500">
+              <div className="flex h-40 flex-col items-center justify-center gap-1 text-sm text-muted-foreground">
                 <span>{items.length === 0 ? "太棒了，当前所有会话都没有失败记录" : "当前筛选条件下没有匹配的失败提示词"}</span>
                 {items.length > 0 ? (
                   <button
                     type="button"
-                    className="text-xs text-sky-600 hover:underline"
+                    className="text-xs text-foreground hover:underline"
                     onClick={() => {
                       setQuery("");
                       setMinFailCount(1);
@@ -816,10 +816,10 @@ export function FailureManagerDialog({
                   <div
                     key={item.prompt_hash}
                     className={cn(
-                      "rounded-xl border p-3 transition",
+                      "rounded-2xl border p-3 transition-colors",
                       checked
-                        ? "border-stone-400 bg-stone-50/90 dark:border-stone-500 dark:bg-white/10"
-                        : "border-stone-200/80 bg-white dark:border-white/10 dark:bg-stone-900/50",
+                        ? "border-border-strong bg-surface-sunken"
+                        : "border-border bg-surface",
                     )}
                   >
                     <div className="flex items-start gap-2.5">
@@ -830,27 +830,27 @@ export function FailureManagerDialog({
                         onCheckedChange={(v) => toggleOne(item.prompt_hash, Boolean(v))}
                       />
                       <div className="min-w-0 flex-1 space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
-                          <span className="rounded-full bg-rose-50 px-2 py-0.5 font-semibold text-rose-600 dark:bg-rose-950/60 dark:text-rose-300">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs tabular-nums">
+                          <span className="rounded-full bg-status-danger-fg/10 px-2 py-0.5 font-semibold text-status-danger-fg">
                             失败 {matchedFailCount} 次
                             {matchedFailCount !== item.fail_count ? ` / 总 ${item.fail_count}` : ""}
                           </span>
                           {item.success_count === 0 ? (
-                            <span className="rounded-full bg-amber-50 px-2 py-0.5 font-medium text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
+                            <span className="rounded-full bg-status-warning-fg/10 px-2 py-0.5 font-medium text-status-warning-fg">
                               无成功记录
                             </span>
                           ) : (
-                            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                            <span className="rounded-full bg-status-success-fg/10 px-2 py-0.5 text-status-success-fg">
                               有成功 {item.success_count} 次
                             </span>
                           )}
-                          <span className="text-stone-400">{matchedConversationCount} 个会话</span>
+                          <span className="text-subtle-foreground">{matchedConversationCount} 个会话</span>
                           {item.mark === "rewrite" ? (
-                            <span className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 font-medium text-amber-800 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200">
+                            <span className="rounded-full border border-status-warning-fg/30 bg-status-warning-fg/10 px-2 py-0.5 font-medium text-status-warning-fg">
                               待改写
                             </span>
                           ) : item.mark === "ignored" ? (
-                            <span className="rounded-full border border-stone-300 bg-stone-100 px-2 py-0.5 text-stone-500 dark:border-white/15 dark:bg-white/10 dark:text-stone-400">
+                            <span className="rounded-full border border-border-strong bg-surface-sunken px-2 py-0.5 text-muted-foreground">
                               已忽略
                             </span>
                           ) : null}
@@ -858,7 +858,7 @@ export function FailureManagerDialog({
                             {reasonEntries.map(([reason, count]) => (
                               <span
                                 key={reason}
-                                className="rounded-md bg-stone-100 px-1.5 py-0.5 text-[10px] text-stone-600 dark:bg-white/10 dark:text-stone-300"
+                                className="rounded-full bg-surface-sunken px-1.5 py-0.5 text-xs text-muted-foreground"
                               >
                                 {reasonLabel(reason)} ×{count}
                               </span>
@@ -866,16 +866,16 @@ export function FailureManagerDialog({
                           </div>
                         </div>
 
-                        <p className="line-clamp-3 break-words whitespace-pre-wrap text-xs leading-5 text-stone-800 dark:text-stone-100">
+                        <p className="line-clamp-3 break-words whitespace-pre-wrap text-xs leading-5 text-foreground">
                           {item.prompt}
                         </p>
 
-                        <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-stone-500">
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs text-muted-foreground">
                           <span>最近：{formatTime(item.latest_at)}</span>
                           <div className="ml-auto flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
-                              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-stone-100 dark:hover:bg-white/10"
+                              className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 hover:bg-surface-sunken"
                               onClick={async () => {
                                 try {
                                   await navigator.clipboard.writeText(item.prompt);
@@ -892,8 +892,8 @@ export function FailureManagerDialog({
                               type="button"
                               disabled={controlsDisabled || Boolean(loadError)}
                               className={cn(
-                                "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-stone-100 disabled:opacity-50 dark:hover:bg-white/10",
-                                item.mark === "rewrite" && "font-medium text-amber-700 dark:text-amber-300",
+                                "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 hover:bg-surface-sunken disabled:opacity-50",
+                                item.mark === "rewrite" && "font-medium text-status-warning-fg",
                               )}
                               onClick={() => void handleMark([item.prompt_hash], item.mark === "rewrite" ? "" : "rewrite")}
                             >
@@ -904,8 +904,8 @@ export function FailureManagerDialog({
                               type="button"
                               disabled={controlsDisabled || Boolean(loadError)}
                               className={cn(
-                                "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-stone-100 disabled:opacity-50 dark:hover:bg-white/10",
-                                item.mark === "ignored" && "font-medium text-stone-700 dark:text-stone-200",
+                                "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 hover:bg-surface-sunken disabled:opacity-50",
+                                item.mark === "ignored" && "font-medium text-foreground",
                               )}
                               onClick={() => void handleMark([item.prompt_hash], item.mark === "ignored" ? "" : "ignored")}
                             >
@@ -915,7 +915,7 @@ export function FailureManagerDialog({
                             <button
                               type="button"
                               aria-expanded={expanded}
-                              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-sky-700 hover:bg-sky-50 dark:text-sky-300 dark:hover:bg-sky-950/40"
+                              className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-foreground hover:bg-accent"
                               onClick={() => toggleExpand(item.prompt_hash)}
                             >
                               明细 ({matchedOccurrences.length})
@@ -925,26 +925,26 @@ export function FailureManagerDialog({
                         </div>
 
                         {expanded ? (
-                          <div className="mt-2 space-y-1 border-t border-stone-100 pt-2 dark:border-white/10">
+                          <div className="mt-2 space-y-1 border-t border-border pt-2">
                             {matchedOccurrences.map((occ, idx) => (
                               <div
                                 key={`${occ.conversation_id}-${occ.turn_id}-${occ.image_id}-${idx}`}
-                                className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-stone-50 px-2.5 py-1.5 text-[11px] dark:bg-white/5"
+                                className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-2xl bg-surface-sunken/60 px-2.5 py-1.5 text-xs"
                               >
-                                <span className="max-w-[180px] truncate font-medium text-stone-700 dark:text-stone-200" title={occ.conversation_title}>
+                                <span className="max-w-[180px] truncate font-medium text-foreground" title={occ.conversation_title}>
                                   {occ.conversation_title}
                                 </span>
-                                <span className="text-stone-400">第 {occ.turn_number} 轮</span>
-                                <span className="rounded bg-rose-100/80 px-1.5 py-0.5 text-[10px] text-rose-700 dark:bg-rose-950 dark:text-rose-300">
+                                <span className="text-subtle-foreground">第 {occ.turn_number} 轮</span>
+                                <span className="rounded-full bg-status-danger-fg/15 px-1.5 py-0.5 text-xs text-status-danger-fg">
                                   {reasonLabel(occ.reason)}
                                 </span>
-                                <span className="min-w-0 flex-1 truncate text-stone-500" title={occ.error}>
+                                <span className="min-w-0 flex-1 truncate text-muted-foreground" title={occ.error}>
                                   {occ.error}
                                 </span>
                                 <button
                                   type="button"
                                   disabled={controlsDisabled}
-                                  className="inline-flex shrink-0 items-center gap-1 text-sky-700 hover:underline disabled:opacity-50 dark:text-sky-300"
+                                  className="inline-flex shrink-0 items-center gap-1 text-foreground hover:underline disabled:opacity-50"
                                   onClick={() => {
                                     if (controlsDisabled) return;
                                     onOpenChange(false);
@@ -979,7 +979,7 @@ export function FailureManagerDialog({
           <DialogHeader>
             <DialogTitle>确认清理失败记录</DialogTitle>
             <DialogDescription asChild>
-              <div className="space-y-2 pt-1 text-xs leading-5 text-stone-600 dark:text-stone-300">
+              <div className="space-y-2 pt-1 text-xs leading-5 text-muted-foreground">
                 <p>
                   即将清理已勾选的 <strong>{cleanupSnapshot?.promptCount ?? 0}</strong> 条去重提示词（均满足失败 ≥ {cleanupSnapshot?.minFailCount ?? 1} 次
                   {cleanupSnapshot?.onlyNeverSucceeded ? " 且无成功记录" : ""}），仅清理本次确认范围内来自{" "}
@@ -992,11 +992,11 @@ export function FailureManagerDialog({
                   </p>
                 ) : null}
                 {cleanupBlockedByActiveTasks ? (
-                  <p className="rounded-lg bg-amber-50 px-2.5 py-2 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
+                  <p className="rounded-2xl bg-status-warning-fg/10 px-2.5 py-2 text-status-warning-fg">
                     检测到当前有正在进行的生图任务，无法执行清理，请等待任务全部结束后再重试。
                   </p>
                 ) : null}
-                <p className="rounded-lg bg-emerald-50 px-2.5 py-2 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
+                <p className="rounded-2xl bg-status-success-fg/10 px-2.5 py-2 text-status-success-fg">
                   安全保护：绝不删除任何已成功生成的图片文件，且超出本次确认列表的新增失败记录不会被误删。整轮全部为失败图时将自动移除空轮次；混合轮次仅消掉失败占位。
                 </p>
               </div>

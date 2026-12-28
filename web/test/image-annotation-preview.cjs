@@ -15,6 +15,15 @@ const load = (name) => {
     return { cn: (...values) => values.filter(Boolean).join(" ") };
   }
   if (name === "@/components/image-lightbox") return { ImageLightbox: () => null };
+  if (name === "@/components/image-thumbnail") return { getImageThumbnailUrl: (src) => src };
+  if (name === "@/components/shell/mobile-tab-bar") return { WorkspaceMenu: () => null };
+  if (name === "@/components/ui/popover") {
+    return {
+      Popover: ({ children }) => children,
+      PopoverTrigger: ({ asChild, children, ...props }) => asChild ? children : React.createElement("button", props, children),
+      PopoverContent: stub("div"),
+    };
+  }
   if (name === "@/hooks/use-cached-image-source") return { useCachedImageSource: (source) => source };
   if (name === "@/lib/image-cache") {
     return {
@@ -48,6 +57,7 @@ function loadComponent(file, exportName) {
 }
 const ImageResults = loadComponent("../src/app/image/components/image-results.tsx", "ImageResults");
 const ImageComposer = loadComponent("../src/app/image/components/image-composer.tsx", "ImageComposer");
+const ImageDrawingDialog = loadComponent("../src/app/image/components/image-drawing-dialog.tsx", "ImageDrawingDialog");
 const annotationOverlayColor = loadComponent(
   "../src/app/image/components/image-drawing-dialog.tsx",
   "ANNOTATION_OVERLAY_COLOR",
@@ -70,7 +80,7 @@ function renderTurn(maskImages) {
   };
   const noop = () => {};
   return renderToStaticMarkup(React.createElement(ImageResults, {
-    selectedConversation: conversation,
+    selectedConversation: conversation, turns: conversation.turns, favoriteUrls: {},
     onOpenLightbox: noop, onContinueEdit: noop, onAnnotateImage: noop,
     onDeletePrompt: noop, onDeleteResults: noop, onReuseTurnConfig: noop,
     onRegenerateTurn: noop, onRetryImage: noop, onTimeoutRetryContinue: noop,
@@ -90,7 +100,14 @@ test("ordinary reference-only edit does not show mask label", () => {
   assert.doesNotMatch(markup, /标注遮罩/);
 });
 
-test("composer shows the pending mask alongside the source before submission", () => {
+test("drawing surface preserves its aspect ratio in a short scrolling dialog", () => {
+  const markup = renderToStaticMarkup(React.createElement(ImageDrawingDialog, {
+    open: true, mode: "annotate", source: "/source.png", onOpenChange: () => {}, onApply: () => {},
+  }));
+  assert.match(markup, /<div class="[^"]*\bshrink-0\b[^"]*" style="aspect-ratio:/);
+});
+
+test("composer shows the pending mask and dark-mode model icons", () => {
   const noop = () => {};
   const markup = renderToStaticMarkup(React.createElement(ImageComposer, {
     prompt: "修改标注区域", imageCount: "1", imageRatio: "1:1", imageTier: "1k",
@@ -106,6 +123,9 @@ test("composer shows the pending mask alongside the source before submission", (
   }));
   assert.match(markup, /data:image\/png;base64,bWFzaw==/);
   assert.match(markup, /预览标注遮罩/);
+  const icons = markup.match(/<img [^>]*src="\/openai\.svg"[^>]*>/g) ?? [];
+  assert.equal(icons.length, 2);
+  for (const icon of icons) assert.match(icon, /dark:invert/);
 });
 
 test("successful image keeps metadata and actions in separate rows", () => {
@@ -117,6 +137,7 @@ test("successful image keeps metadata and actions in separate rows", () => {
     createdAt: "2026-09-20T00:00:00Z", status: "success",
   };
   const markup = renderToStaticMarkup(React.createElement(ImageResults, {
+    turns: [turn], favoriteUrls: {},
     selectedConversation: {
       id: "conversation-layout", title: "布局", model: turn.model, turns: [turn],
       createdAt: turn.createdAt, updatedAt: turn.createdAt,

@@ -90,10 +90,10 @@ function PromptComparison({ original, prompt }: EditedRetry) {
     <div className="grid gap-1.5 text-xs leading-5">
       {[original, prompt].map((text, i) => (
         <div key={i} className="flex items-start gap-2">
-          <span className="shrink-0 text-stone-500">{i ? "替换后" : "原文"}</span>
+          <span className="shrink-0 text-muted-foreground">{i ? "替换后" : "原文"}</span>
           <div className="max-h-28 min-w-0 overflow-y-auto break-all whitespace-pre-wrap">
             {text.slice(0, start)}
-            <mark className={i ? "bg-emerald-100 text-emerald-950" : "bg-rose-100 text-rose-950"}>
+            <mark className={i ? "bg-status-success-fg/15 text-status-success-fg" : "bg-status-danger-fg/15 text-status-danger-fg"}>
               {text.slice(start, text.length - end)}
             </mark>
             {text.slice(text.length - end)}
@@ -228,7 +228,7 @@ export function RetryPromptEditor({ sourcesByScope, submitting, onCancel, onRetr
     <>
       <DialogHeader>
         <DialogTitle>批量替换提示词</DialogTitle>
-        <p className="text-xs leading-5 text-stone-500">
+        <p className="text-xs leading-5 text-muted-foreground">
           按所选范围替换提示词并重新生成，仅提交提示词有改动的轮次。规则按顺序替换全部匹配项，区分大小写。
         </p>
       </DialogHeader>
@@ -236,7 +236,7 @@ export function RetryPromptEditor({ sourcesByScope, submitting, onCancel, onRetr
         <fieldset disabled={submitting} className="min-w-0 space-y-2">
           <div className="space-y-1.5 pb-1">
             <div className="flex flex-wrap items-center gap-1.5 text-xs" role="group" aria-label="替换范围">
-              <span className="mr-1 text-stone-500">替换范围</span>
+              <span className="mr-1 text-muted-foreground">替换范围</span>
               {SCOPES.map(({ key, label }) => {
                 const active = scope === key;
                 const turnCount = sourcesByScope[key].length;
@@ -248,10 +248,10 @@ export function RetryPromptEditor({ sourcesByScope, submitting, onCancel, onRetr
                     disabled={!active && turnCount === 0}
                     onClick={() => changeScope(key)}
                     className={cn(
-                      "inline-flex h-7 items-center gap-1 rounded-full border px-2.5 transition disabled:cursor-not-allowed disabled:opacity-45",
+                      "inline-flex h-7 items-center gap-1 rounded-full border px-2.5 transition-colors disabled:cursor-not-allowed disabled:opacity-45",
                       active
-                        ? "border-stone-900 bg-stone-900 text-white dark:border-white dark:bg-white dark:text-stone-900"
-                        : "border-stone-200 bg-white text-stone-600 hover:bg-stone-50 dark:border-white/15 dark:bg-transparent dark:text-stone-300 dark:hover:bg-white/10",
+                        ? "border-focus-accent bg-primary text-primary-foreground"
+                        : "border-border bg-surface text-muted-foreground hover:bg-surface-sunken",
                     )}
                   >
                     {label}
@@ -281,7 +281,7 @@ export function RetryPromptEditor({ sourcesByScope, submitting, onCancel, onRetr
                 保留原提示词
               </label>
             </div>
-            <p className="text-xs leading-5 text-stone-500">
+            <p className="text-xs leading-5 text-muted-foreground">
               {!canChooseOverwrite
                 ? "仅「失败」范围支持覆盖原提示词，当前范围将在会话中追加新轮次（按原轮次设定张数生成）。"
                 : effectiveOverwrite
@@ -290,7 +290,7 @@ export function RetryPromptEditor({ sourcesByScope, submitting, onCancel, onRetr
             </p>
           </div>
           {rules.map((rule, i) => (
-            <div key={i} className="space-y-2 rounded-xl border border-stone-200 bg-stone-50/70 p-3 dark:border-white/15 dark:bg-white/5">
+            <div key={i} className="space-y-2 rounded-2xl border border-border bg-surface-sunken/60 p-3">
               <div className="flex items-center gap-3 text-xs">
                 <span className="mr-auto font-medium">规则 {i + 1}</span>
                 <label className="flex cursor-pointer items-center gap-1.5">
@@ -298,7 +298,7 @@ export function RetryPromptEditor({ sourcesByScope, submitting, onCancel, onRetr
                   正则表达式
                 </label>
                 {rules.length > 1 && (
-                  <button type="button" aria-label={"移除规则 " + (i + 1)} className="p-1 text-stone-500 hover:text-rose-600"
+                  <button type="button" aria-label={"移除规则 " + (i + 1)} className="p-1 text-muted-foreground hover:text-status-danger-fg"
                     onClick={() => changeRules(rules.filter((_, index) => index !== i))}>
                     <Trash2 className="size-4" />
                   </button>
@@ -306,11 +306,11 @@ export function RetryPromptEditor({ sourcesByScope, submitting, onCancel, onRetr
               </div>
               <div className="grid gap-2 sm:grid-cols-2">
                 <Textarea rows={2} aria-label={"查找内容 " + (i + 1)}
-                  className="min-h-14 resize-y rounded-lg px-3 py-2 text-sm dark:bg-stone-900"
+                  className="min-h-14 resize-y rounded-xl bg-surface px-3 py-2 text-sm"
                   placeholder={rule.regex ? "输入正则，无需两侧斜杠" : "查找内容"} value={rule.find}
                   onChange={(event) => edit(i, { find: event.target.value })} />
                 <Textarea rows={2} aria-label={"替换为 " + (i + 1)}
-                  className="min-h-14 resize-y rounded-lg px-3 py-2 text-sm dark:bg-stone-900"
+                  className="min-h-14 resize-y rounded-xl bg-surface px-3 py-2 text-sm"
                   placeholder={rule.regex ? "替换为，可用 $1 等捕获组" : "替换为，留空即删除"} value={rule.replacement}
                   onChange={(event) => edit(i, { replacement: event.target.value })} />
               </div>
@@ -325,7 +325,7 @@ export function RetryPromptEditor({ sourcesByScope, submitting, onCancel, onRetr
                 size="sm"
                 type="button"
                 variant="ghost"
-                className="text-stone-500 hover:text-stone-900 dark:hover:text-stone-100"
+                className="text-muted-foreground hover:text-foreground"
                 onClick={() => changeRules([emptyRule])}
               >
                 清空规则
@@ -334,11 +334,11 @@ export function RetryPromptEditor({ sourcesByScope, submitting, onCancel, onRetr
           </div>
         </fieldset>
         <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs">
-          <span role="status" className={result?.error ? "text-rose-600" : "font-medium"}>
+          <span role="status" className={result?.error ? "text-status-danger-fg" : "font-medium"}>
             {status}{blank > 0 ? "，跳过 " + blank + " 轮空提示词" : ""}
           </span>
           {matches.length > 0 && (
-            <button type="button" disabled={submitting} className="text-sky-700 dark:text-sky-300"
+            <button type="button" disabled={submitting} className="text-foreground"
               onClick={() => setExcluded(selected.length === matches.length
                 ? new Set(matches.map((item) => item.turnId)) : new Set())}>
               {selected.length === matches.length ? "取消全选" : "全选匹配轮次"}
@@ -346,7 +346,7 @@ export function RetryPromptEditor({ sourcesByScope, submitting, onCancel, onRetr
           )}
         </div>
         {matches.slice(page * pageSize, (page + 1) * pageSize).map((item) => (
-          <div key={item.turnId} className="space-y-2 rounded-xl border p-3">
+          <div key={item.turnId} className="space-y-2 rounded-2xl border border-[var(--card-border)] bg-surface p-3">
             <label className="flex cursor-pointer items-center gap-2 text-xs font-medium">
               <Checkbox disabled={submitting} checked={!excluded.has(item.turnId)}
                 onCheckedChange={(checked) => setExcluded((prev) => {
@@ -356,7 +356,7 @@ export function RetryPromptEditor({ sourcesByScope, submitting, onCancel, onRetr
                   return next;
                 })} />
               第 {item.turnNumber} 轮 · {item.count} 张
-              <span className={item.overwrite ? "ml-auto text-amber-700 dark:text-amber-400" : "ml-auto text-sky-700 dark:text-sky-300"}>
+              <span className={item.overwrite ? "ml-auto text-status-warning-fg" : "ml-auto text-foreground"}>
                 {item.overwrite ? "覆盖" : effectiveOverwrite ? "自动追加" : "追加"}
               </span>
             </label>
@@ -378,7 +378,7 @@ export function RetryPromptEditor({ sourcesByScope, submitting, onCancel, onRetr
         )}
       </div>
       <div className="space-y-3 border-t pt-3">
-        <p className="text-xs leading-5 text-stone-500">
+        <p className="text-xs leading-5 text-muted-foreground">
           {count > 0 && (
             <span className="font-medium">
               {overwriteCount > 0 ? `覆盖 ${overwriteCount} 轮，追加 ${appendCount} 轮。` : `追加 ${appendCount} 轮。`}

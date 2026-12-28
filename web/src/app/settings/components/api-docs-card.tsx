@@ -219,21 +219,21 @@ const usableModels = ["gpt-image-2", "codex-gpt-image-2", "auto", "gpt-5", "gpt-
 
 function ParamTable({ rows }: { rows: ParamRow[] }) {
   return (
-    <div className="overflow-hidden rounded-lg border border-stone-200">
+    <div className="overflow-x-auto rounded-xl">
       <table className="w-full text-left text-xs">
-        <thead className="bg-stone-50 text-stone-500">
+        <thead className="bg-surface-sunken/70 text-muted-foreground">
           <tr>
             <th className="px-3 py-2 font-medium">参数</th>
             <th className="px-3 py-2 font-medium">类型</th>
             <th className="px-3 py-2 font-medium">说明</th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-stone-100 bg-white">
+        <tbody className="divide-y divide-border bg-surface">
           {rows.map(([name, type, desc]) => (
             <tr key={name}>
-              <td className="px-3 py-2 font-mono text-stone-800">{name}</td>
-              <td className="px-3 py-2 font-mono text-stone-500">{type}</td>
-              <td className="px-3 py-2 text-stone-600">{desc}</td>
+              <td className="px-3 py-2 font-mono text-foreground">{name}</td>
+              <td className="px-3 py-2 font-mono text-muted-foreground">{type}</td>
+              <td className="px-3 py-2 text-muted-foreground">{desc}</td>
             </tr>
           ))}
         </tbody>
@@ -259,42 +259,42 @@ export function ApiDocsCard() {
   }, []);
 
   return (
-    <Card className="rounded-2xl border-white/80 bg-white/90 shadow-sm">
-      <CardContent className="space-y-5 p-6">
+    <Card className="bento-card min-w-0 p-6 [overflow-wrap:anywhere]">
+      <CardContent className="space-y-6 p-0">
         <div>
-          <div className="flex items-center gap-2 text-base font-semibold text-stone-900">
-            <KeyRound className="size-5 text-stone-500" />
+          <div className="flex items-center gap-2 text-lg font-semibold tracking-tight text-foreground">
+            <KeyRound className="size-5 text-focus-accent" />
             接口接入说明
           </div>
-          <p className="mt-1 text-xs leading-6 text-stone-500">
+          <p className="mt-1 text-xs leading-6 text-muted-foreground">
             第三方应用按 OpenAI 兼容接口接入；文件任务接口也使用同一套鉴权方式。
           </p>
         </div>
 
-        <div className="grid gap-3 md:grid-cols-2">
-          <div className="space-y-1 rounded-xl border border-stone-200 bg-white px-3 py-2">
-            <div className="text-xs text-stone-500">服务地址</div>
-            <div className="break-all font-mono text-xs text-stone-800">{serviceBaseUrl}</div>
+        <div className="grid gap-3 lg:grid-cols-2">
+          <div className="min-w-0 space-y-1.5 rounded-2xl bg-surface-sunken/60 p-4">
+            <div className="text-xs text-muted-foreground">服务地址</div>
+            <div className="break-all font-mono text-xs text-foreground">{serviceBaseUrl}</div>
           </div>
-          <div className="space-y-1 rounded-xl border border-stone-200 bg-white px-3 py-2">
-            <div className="text-xs text-stone-500">Base URL（OpenAI）</div>
-            <div className="break-all font-mono text-xs text-stone-800">{openAIBaseUrl}</div>
+          <div className="min-w-0 space-y-1.5 rounded-2xl bg-surface-sunken/60 p-4">
+            <div className="text-xs text-muted-foreground">Base URL（OpenAI）</div>
+            <div className="break-all font-mono text-xs text-foreground">{openAIBaseUrl}</div>
           </div>
-          <div className="space-y-1 rounded-xl border border-stone-200 bg-white px-3 py-2">
-            <div className="text-xs text-stone-500">API Key</div>
-            <div className="break-all font-mono text-xs text-stone-800">{displayKey}</div>
+          <div className="min-w-0 space-y-1.5 rounded-2xl bg-surface-sunken/60 p-4">
+            <div className="text-xs text-muted-foreground">API Key</div>
+            <div className="break-all font-mono text-xs text-foreground">{displayKey}</div>
           </div>
-          <div className="space-y-1 rounded-xl border border-stone-200 bg-white px-3 py-2">
-            <div className="text-xs text-stone-500">请求头</div>
-            <div className="break-all font-mono text-xs text-stone-800">Authorization: Bearer {displayKey}</div>
+          <div className="min-w-0 space-y-1.5 rounded-2xl bg-surface-sunken/60 p-4">
+            <div className="text-xs text-muted-foreground">请求头</div>
+            <div className="break-all font-mono text-xs text-foreground">Authorization: Bearer {displayKey}</div>
           </div>
         </div>
 
         <div className="space-y-2">
-          <div className="text-xs font-medium text-stone-600">常用模型，也可请求 /v1/models 获取</div>
+          <div className="text-xs font-medium text-muted-foreground">常用模型，也可请求 /v1/models 获取</div>
           <div className="flex flex-wrap gap-2">
             {usableModels.map((model) => (
-              <span key={model} className="rounded-md border border-stone-200 bg-white px-2 py-1 font-mono text-xs text-stone-700">{model}</span>
+              <span key={model} className="rounded-full bg-surface-sunken px-3 py-1 font-mono text-xs text-foreground">{model}</span>
             ))}
           </div>
         </div>
@@ -303,32 +303,32 @@ export function ApiDocsCard() {
           {docs.map((item) => {
             const Icon = item.icon;
             return (
-              <details key={item.path} className="group rounded-xl border border-stone-200 bg-white px-4 py-3">
+              <details key={item.path} className="group border-t border-border py-4">
                 <summary className="flex cursor-pointer list-none items-center justify-between gap-3">
                   <span className="flex min-w-0 items-center gap-3">
-                    <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-stone-100 text-stone-600">
+                    <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-surface-sunken text-muted-foreground">
                       <Icon className="size-4" />
                     </span>
                     <span className="min-w-0">
-                      <span className="block text-sm font-semibold text-stone-900">{item.title}</span>
-                      <span className="mt-1 block truncate font-mono text-xs text-stone-500">{item.method} {item.path}</span>
+                      <span className="block text-sm font-semibold text-foreground">{item.title}</span>
+                      <span className="mt-1 block truncate font-mono text-xs text-muted-foreground">{item.method} {item.path}</span>
                     </span>
                   </span>
-                  <ChevronDown className="size-4 shrink-0 text-stone-400 transition group-open:rotate-180" />
+                  <ChevronDown className="size-4 shrink-0 text-subtle-foreground transition group-open:rotate-180" />
                 </summary>
 
-                <div className="mt-4 grid gap-4 lg:grid-cols-2">
+                <div className="mt-4 grid gap-5 lg:grid-cols-2">
                   <div className="space-y-2">
-                    <h3 className="text-xs font-semibold text-stone-700">输入参数</h3>
+                    <h3 className="text-xs font-semibold text-foreground">输入参数</h3>
                     <ParamTable rows={item.input} />
                   </div>
                   <div className="space-y-2">
-                    <h3 className="text-xs font-semibold text-stone-700">输出参数</h3>
+                    <h3 className="text-xs font-semibold text-foreground">输出参数</h3>
                     <ParamTable rows={item.output} />
                   </div>
                   <div className="space-y-2 lg:col-span-2">
-                    <h3 className="text-xs font-semibold text-stone-700">调用示例</h3>
-                    <pre className="overflow-auto whitespace-pre-wrap break-all rounded-xl bg-stone-950 px-3 py-3 text-xs leading-5 text-stone-100">{item.example(openAIBaseUrl, displayKey)}</pre>
+                    <h3 className="text-xs font-semibold text-foreground">调用示例</h3>
+                    <pre className="overflow-auto whitespace-pre-wrap break-all rounded-2xl bg-surface-sunken/70 p-4 font-mono text-xs leading-5 text-foreground">{item.example(openAIBaseUrl, displayKey)}</pre>
                   </div>
                 </div>
               </details>

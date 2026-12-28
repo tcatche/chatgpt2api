@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Copy, Download, ImageIcon, LoaderCircle, Maximize2, MessagesSquare, Plus, RefreshCw, Route, Search, Star, Tag, Trash2, X } from "lucide-react";
+import Link from "next/link";
+import { Brush, CalendarDays, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Copy, Download, Ellipsis, HardDrive, LoaderCircle, MessagesSquare, Minimize2, Plus, RefreshCw, Route, SlidersHorizontal, Star, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { ConversationFilter, UNLINKED_CONVERSATION_ID, conversationDisplayLabel } from "@/app/image-manager/components/conversation-filter";
@@ -9,9 +10,10 @@ import { DateRangeFilter } from "@/components/date-range-filter";
 import { ImageLightbox } from "@/components/image-lightbox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { useBottomRegion, useBottomRegionMode, useWorkspaceHeaderSlot } from "@/components/shell/bottom-region";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogClose, DialogTrigger, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -20,7 +22,13 @@ import { useAuthGuard } from "@/lib/use-auth-guard";
 import { cn } from "@/lib/utils";
 
 const LONG_PRESS_MS = 800;
-const IMAGE_MANAGER_CHECKBOX_CLASS = "border-stone-300 bg-white/80 dark:border-white/35 dark:bg-white/5 data-[state=checked]:border-stone-950 dark:data-[state=checked]:border-white";
+const chip = "relative inline-flex h-9 shrink-0 select-none items-center gap-1.5 overflow-hidden rounded-full bg-surface-sunken/70 px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-sunken aria-pressed:bg-foreground aria-pressed:text-canvas";
+const danger = "text-status-danger-fg hover:bg-status-danger-fg/10 hover:text-status-danger-fg";
+const reveal = "transition-opacity md:[@media(hover:hover)_and_(pointer:fine)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100";
+
+function formatMb(value: number) {
+  return value >= 1024 ? (value / 1024).toFixed(1) + " GB" : value + " MB";
+}
 
 // 缩略图显示比例：存在浏览器本地，只影响当前设备
 // 收藏用保留标签实现，不新增后端字段
@@ -83,36 +91,6 @@ function imageKey(item: ManagedImage) {
   return item.rel || item.url;
 }
 
-function useLongPress(onLongPress: () => void, ms = LONG_PRESS_MS) {
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const activeRef = useRef(false);
-
-  const start = useCallback((e: React.MouseEvent | React.TouchEvent) => {
-    activeRef.current = true;
-    timerRef.current = setTimeout(() => {
-      if (activeRef.current) {
-        onLongPress();
-      }
-    }, ms);
-  }, [onLongPress, ms]);
-
-  const stop = useCallback(() => {
-    activeRef.current = false;
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-  }, []);
-
-  return {
-    onMouseDown: start,
-    onMouseUp: stop,
-    onMouseLeave: stop,
-    onTouchStart: start,
-    onTouchEnd: stop,
-  };
-}
-
 function showDeleteResult(result: { removed: number; protected?: number }) {
   const message = `已删除 ${result.removed} 张图片`;
   if (result.protected) {
@@ -172,7 +150,6 @@ function ImageManagerContent() {
   const [isSelectingAll, setIsSelectingAll] = useState(false);
   const requestSeqRef = useRef(0);
   const filterEpoch = useRef(0);
-  const listCardRef = useRef<HTMLDivElement>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [deleteStartDate, setDeleteStartDate] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<ManagedImage | null>(null);
@@ -225,7 +202,6 @@ function ImageManagerContent() {
   const [tagEditTarget, setTagEditTarget] = useState<ManagedImage | null>(null);
   const [tagInput, setTagInput] = useState("");
   const [dialogVisible, setDialogVisible] = useState(false);
-  const deleteTargetRef = useRef<ManagedImage | null>(null);
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [deleteMode, setDeleteMode] = useState<"selected" | "byDate" | "byConversation" | null>(null);
   const [deleteConversationId, setDeleteConversationId] = useState("");
@@ -244,6 +220,11 @@ function ImageManagerContent() {
       })),
     [items],
   );
+  useLayoutEffect(() => {
+    const lastIndex = Math.max(0, lightboxImages.length - 1);
+    setLightboxIndex((index) => Math.min(index, lastIndex));
+    if (!lightboxImages.length) setLightboxOpen(false);
+  }, [lightboxImages.length]);
   const selectedSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
   const selectedCount = deleteMode === "byDate" ? 0 : selectedPaths.length;
   const deleteTargetConversationTotal = deleteConversationId === UNLINKED_CONVERSATION_ID
@@ -256,16 +237,7 @@ function ImageManagerContent() {
   const allSelected = totalCount > 0 && selectedPaths.length >= totalCount;
 
   const scrollToListTop = useCallback(() => {
-    if (typeof window === "undefined") {
-      return;
-    }
-    const target = listCardRef.current;
-    if (target) {
-      const top = target.getBoundingClientRect().top + window.scrollY - 12;
-      window.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
-    } else {
-      window.scrollTo({ top: 0, behavior: "smooth" });
-    }
+    window.scrollTo({ top: 0, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   }, []);
 
   const goToPage = useCallback((nextPage: number) => {
@@ -307,9 +279,8 @@ function ImageManagerContent() {
       setTotalCount(data.total ?? data.items.length);
       setUnfilteredTotalCount(data.unfiltered_total ?? data.total ?? data.items.length);
       setPageCount(Math.max(1, data.page_count ?? 1));
-      if (data.page && data.page !== requestedPage) {
-        setPage(data.page);
-      }
+      const validPage = Math.max(1, Math.min(data.page || requestedPage, data.page_count || 1));
+      if (validPage !== requestedPage) setPage(validPage);
       setAllTags(tagsData.tags);
       setConversations(data.conversations ?? []);
       setUnlinkedCount(data.unlinked_count ?? 0);
@@ -324,6 +295,11 @@ function ImageManagerContent() {
       }
     }
   }, [startDate, endDate, selectedConversationId, selectedTags, kind, page, pageSize]);
+
+  const loadImagesRef = useRef(loadImages);
+  useLayoutEffect(() => {
+    loadImagesRef.current = loadImages;
+  }, [loadImages]);
 
   const handleToggleSelectAllMatching = useCallback(async (checked: boolean) => {
     if (!checked) {
@@ -379,7 +355,6 @@ function ImageManagerContent() {
       toast.message("图片仍被用作参考图，请先通过「查看来源」确认引用它的轮次");
       return;
     }
-    deleteTargetRef.current = item;
     setDeleteTarget(item);
     setDialogVisible(true);
   }, []);
@@ -503,6 +478,7 @@ function ImageManagerContent() {
   };
 
   const startTagPress = useCallback((tag: string) => {
+    if (pressTimerRef.current) clearTimeout(pressTimerRef.current);
     setPressingTag(tag);
     pressTimerRef.current = setTimeout(() => {
       setPressingTag(null);
@@ -516,6 +492,10 @@ function ImageManagerContent() {
       clearTimeout(pressTimerRef.current);
       pressTimerRef.current = null;
     }
+  }, []);
+
+  useEffect(() => () => {
+    if (pressTimerRef.current) clearTimeout(pressTimerRef.current);
   }, []);
 
   const clearFilters = () => {
@@ -611,226 +591,287 @@ function ImageManagerContent() {
     void loadImages(page);
   }, [loadImages, page]);
 
+  useBottomRegionMode(selectedPaths.length > 0 ? "selection" : null);
+  const bottomMode = useBottomRegion();
+  const [storageOpen, setStorageOpen] = useState(false);
+  const [busy, setBusy] = useState<"compress" | "clean" | null>(null);
+  const locked = isSelectingAll || isDeleting || busy !== null;
+  const filters = Number(Boolean(startDate || endDate)) + Number(Boolean(selectedConversationId)) + selectedTags.length + Number(Boolean(kind));
+  const used = storage && storage.disk_total_mb > 0
+    ? Math.max(0, Math.min(100, 100 - 100 * storage.disk_free_mb / storage.disk_total_mb)) : 0;
+  const free = storage?.disk_free_mb;
+  const tone = free === undefined ? "text-muted-foreground" : free < 200 ? "text-status-danger-fg" : free < 500 ? "text-status-warning-fg" : "text-status-success-fg";
+  const meter = (
+    <span className={cn("block h-1.5 overflow-hidden rounded-full bg-border-strong", tone)}>
+      <span className="block h-full bg-current" style={{ width: used + "%" }} />
+    </span>
+  );
+  const exportButton = (variant: "ghost" | "outline" = "ghost") => (
+    <Button variant={variant} size="sm" className="w-full justify-start text-xs tabular-nums"
+      disabled={!totalCount || isExportingUrls} onClick={() => void handleExportFilteredUrls()}>
+      <Download />{isExportingUrls ? "正在导出…" : `导出当前筛选 URL（${totalCount}）`}
+    </Button>
+  );
+  const refresh = () => { void loadImages(); void loadStorage(); };
+  const header = useWorkspaceHeaderSlot(
+    <>
+      <span className="shrink-0 text-base font-semibold">图库</span>
+      <span className="mr-auto truncate text-xs text-muted-foreground tabular-nums" title={`${totalCount} 张，共 ${unfilteredTotalCount} 张`}>
+        {totalCount} 张{filters > 0 && ` · 筛选自 ${unfilteredTotalCount} 张`}
+      </span>
+      <Popover>
+        <PopoverTrigger asChild>
+          <Button size="icon" variant="ghost" className="size-8" aria-label="图库更多操作"><Ellipsis /></Button>
+        </PopoverTrigger>
+        <PopoverContent align="end" className="w-60 p-1">
+          <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => setStorageOpen(true)}>
+            <HardDrive />存储与磁盘运维
+          </Button>
+          {exportButton()}
+          <Button variant="ghost" size="sm" className="w-full justify-start" disabled={isLoading} onClick={refresh}>
+            <RefreshCw className={isLoading ? "animate-spin" : ""} />刷新
+          </Button>
+        </PopoverContent>
+      </Popover>
+    </>
+  );
+  const selectionControls = (
+    <div className="flex shrink-0 items-center gap-3 whitespace-nowrap text-xs text-muted-foreground">
+      <label className="flex cursor-pointer items-center gap-1.5">
+        <Checkbox checked={currentPageSelected} disabled={locked || !currentRows.length}
+          onCheckedChange={(checked) => togglePaths(currentRows.map(imageKey), Boolean(checked))} />本页全选
+      </label>
+      <label className="flex cursor-pointer items-center gap-1.5">
+        <Checkbox checked={allSelected} disabled={locked || !totalCount}
+          onCheckedChange={(checked) => void handleToggleSelectAllMatching(Boolean(checked))} />
+        {isSelectingAll ? "全选中…" : "全选结果"}
+      </label>
+    </div>
+  );
+  const selectionActions = (
+    <>
+      <span className="font-medium tabular-nums">已选 {selectedPaths.length} 张</span>
+      <div className="hidden border-x border-border px-3 md:block">{selectionControls}</div>
+      <Button size="sm" className="max-md:px-2.5" disabled={locked || isDownloading} onClick={() => void handleBatchDownload()}>
+        {isDownloading ? <LoaderCircle className="animate-spin" /> : <Download />}
+        <span>下载<span className="hidden md:inline">所选</span></span>
+      </Button>
+      <Button size="sm" variant="ghost" className={cn(danger, "max-md:px-2.5")} disabled={locked} onClick={() => setDeleteMode("selected")}>
+        <Trash2 /><span>删除<span className="hidden md:inline">所选</span></span>
+      </Button>
+      <Button size="sm" variant="ghost" className="max-md:px-2.5" disabled={locked} onClick={() => setSelectedPaths([])}>
+        <span>取消<span className="hidden md:inline">选择</span></span>
+      </Button>
+    </>
+  );
+  const filterControls = (
+    <>
+      <ConversationFilter conversations={conversations} unlinkedCount={unlinkedCount}
+        triggerClassName="md:w-auto md:max-w-48" value={selectedConversationId} onChange={setSelectedConversationId} />
+      <DateRangeFilter startDate={startDate} endDate={endDate} onChange={(start, end) => { setStartDate(start); setEndDate(end); }} />
+      <Select value={thumbnailRatio} onValueChange={handleThumbnailRatioChange}>
+        <SelectTrigger
+          className={cn("h-9 gap-1.5 rounded-full border-0 px-3.5 text-xs font-medium transition-colors md:w-auto",
+            thumbnailRatio === DEFAULT_THUMBNAIL_RATIO ? "bg-surface-sunken/70 hover:bg-surface-sunken" : "bg-foreground text-canvas")}
+          aria-label="缩略图显示比例" title="缩略图显示比例（保存在本机浏览器）"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {THUMBNAIL_RATIOS.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+        </SelectContent>
+      </Select>
+    </>
+  );
+
   return (
-    <section className="space-y-5">
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-        <div className="space-y-1">
-          <div className="text-xs font-semibold tracking-[0.18em] text-stone-500 uppercase">Images</div>
-          <h1 className="text-2xl font-semibold tracking-tight">图片管理</h1>
+    <section className={cn("mx-auto min-w-0 max-w-[1320px] px-4 pt-6 pb-20 sm:px-6 lg:px-10 lg:pt-10",
+      selectedPaths.length > 0 && "pb-24 max-md:pb-[calc(5rem+env(safe-area-inset-bottom))]")}>
+      {header}
+      <div className="mb-6 hidden flex-wrap items-end justify-between gap-4 md:flex">
+        <div>
+          <h1 className="apple-title text-[28px] leading-[1.12] font-semibold sm:text-[38px]">视觉图库</h1>
+          <p className="mt-2 text-sm text-muted-foreground tabular-nums" aria-live="polite">
+            共 {unfilteredTotalCount} 张作品{filters > 0 && ` · 已筛选 ${totalCount} 张`}
+            {free !== undefined && ` · 磁盘剩余 ${formatMb(free)}`}
+          </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <ConversationFilter
-            conversations={conversations}
-            unlinkedCount={unlinkedCount}
-            value={selectedConversationId}
-            onChange={setSelectedConversationId}
-          />
-          <DateRangeFilter startDate={startDate} endDate={endDate} onChange={(start, end) => { setStartDate(start); setEndDate(end); }} />
-          <Select value={thumbnailRatio} onValueChange={handleThumbnailRatioChange}>
-            <SelectTrigger
-              className="h-10 w-[8.75rem] shrink-0 rounded-xl border-stone-200 bg-white text-stone-700 [&>span]:line-clamp-none [&>span]:whitespace-nowrap [&_[data-slot=select-value]]:whitespace-nowrap"
-              title="缩略图显示比例（保存在本机浏览器）"
-              aria-label="缩略图显示比例"
-            >
-              <span className="flex shrink-0 items-center whitespace-nowrap">
-                <Maximize2 className="inline size-4 shrink-0 text-stone-400" style={{ marginRight: "0.375rem" }} />
-                <SelectValue />
-              </span>
-            </SelectTrigger>
-            <SelectContent>
-              {THUMBNAIL_RATIOS.map((option) => (
-                <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Button variant="outline" onClick={clearFilters} className="h-10 rounded-xl border-stone-200 bg-white px-4 text-stone-700">
-            清除筛选条件
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" className="rounded-full tabular-nums" onClick={() => setStorageOpen(true)}
+            title="存储与磁盘运维" aria-label="存储与磁盘运维">
+            <HardDrive className={tone} />{free === undefined ? "存储与磁盘运维" : `剩余 ${formatMb(free)}`}
           </Button>
-          <Button onClick={() => void loadImages()} disabled={isLoading} className="h-10 rounded-xl bg-stone-950 px-4 text-white hover:bg-stone-800">
-            {isLoading ? <LoaderCircle className="size-4 animate-spin" /> : <Search className="size-4" />}
-            查询
+          <Button variant="outline" className="rounded-full" disabled={isLoading || storageLoading} onClick={refresh}>
+            <RefreshCw className={isLoading || storageLoading ? "animate-spin" : ""} />刷新
           </Button>
         </div>
       </div>
-
-      {/* 收藏分类常驻在标签行，即使还没有任何图片被收藏也能一键筛选 */}
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-medium text-stone-500">
-          <Tag className="mr-1 inline size-3.5" />
-          标签筛选：
-        </span>
-        {/* 收藏常驻在最前，即使一张都没收藏也能一键筛选 */}
-        <span className="relative inline-flex items-center">
-          <button type="button" onClick={() => toggleFilterTag(FAVORITE_TAG)}>
-            <Badge
-              variant={selectedTags.includes(FAVORITE_TAG) ? "default" : "outline"}
-              className="cursor-pointer rounded-md border-amber-200 bg-amber-50 text-amber-700 transition-all hover:opacity-80"
-            >
-              <Star className={cn("mr-0.5 size-3", selectedTags.includes(FAVORITE_TAG) ? "fill-current" : "")} />
-              收藏
-            </Badge>
+      <div className="mb-6 flex flex-wrap items-center gap-2">
+        <div className="hidden items-center gap-2 md:flex">
+          {filterControls}
+        </div>
+        <Dialog>
+          <DialogTrigger asChild>
+            <Button variant="secondary" size="sm" className={cn("relative h-9 rounded-full md:hidden", filters > 0 && "bg-foreground text-canvas hover:bg-foreground/90")}>
+              <SlidersHorizontal />筛选
+              {filters > 0 && <span className="absolute -top-1.5 -right-1.5 min-w-4 rounded-full bg-primary px-1 text-xs text-primary-foreground tabular-nums">{filters}</span>}
+            </Button>
+          </DialogTrigger>
+          <DialogContent className="max-w-sm">
+            <DialogHeader><DialogTitle>图库筛选</DialogTitle></DialogHeader>
+            {filterControls}
+            {selectionControls}
+            {exportButton()}
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" onClick={clearFilters}>清除筛选</Button>
+              <DialogClose asChild><Button>完成</Button></DialogClose>
+            </div>
+          </DialogContent>
+        </Dialog>
+        <div className="hide-scrollbar flex min-w-0 flex-1 items-center gap-2 overflow-x-auto whitespace-nowrap md:contents">
+          <button className={chip} aria-pressed={selectedTags.includes(FAVORITE_TAG)} onClick={() => toggleFilterTag(FAVORITE_TAG)}>
+            <Star className="size-3.5 fill-status-warning-dot text-status-warning-dot" />收藏
           </button>
-          {allTags.includes(FAVORITE_TAG) ? (
-            <button
-              type="button"
-              onClick={() => setTagDeleteTarget(FAVORITE_TAG)}
-              className="ml-0.5 rounded-full p-0.5 text-amber-500/70 transition hover:bg-amber-100 hover:text-amber-700"
-              title="删除「收藏」分类（会清空所有收藏）"
-              aria-label="删除收藏分类"
-            >
-              <X className="size-3" />
+          {allTags.includes(FAVORITE_TAG) && (
+            <button className="-ml-1 shrink-0 rounded-full p-1 text-muted-foreground hover:text-status-danger-fg"
+              title="删除「收藏」分类（会清空所有收藏）" aria-label="删除收藏分类" onClick={() => setTagDeleteTarget(FAVORITE_TAG)}>
+              <X className="size-3.5" />
             </button>
-          ) : null}
-        </span>
-        {(["reference", "generated"] as const).map((value) => (
-          <button
-            key={value}
-            type="button"
-            aria-pressed={kind === value}
-            onClick={() => setKind(kind === value ? "" : value)}
-          >
-            <Badge variant={kind === value ? "default" : "outline"} className="cursor-pointer rounded-md">
-              <ImageIcon className="mr-1 size-3" />
+          )}
+          {(["reference", "generated"] as const).map((value) => (
+            <button key={value} className={chip} aria-pressed={kind === value} onClick={() => setKind(kind === value ? "" : value)}>
               {value === "reference" ? "参考图" : "生成图"}
-            </Badge>
-          </button>
-        ))}
-        {allTags.filter((tag) => tag !== FAVORITE_TAG).map((tag) => {
-            const isPressing = pressingTag === tag;
-            return (
-              <span
-                key={tag}
-                className="relative inline-flex items-center"
-                onMouseDown={() => startTagPress(tag)}
-                onMouseUp={stopTagPress}
-                onMouseLeave={stopTagPress}
-                onTouchStart={() => startTagPress(tag)}
-                onTouchEnd={stopTagPress}
-              >
-                <button
-                  type="button"
-                  onClick={() => toggleFilterTag(tag)}
-                >
-                  <Badge
-                    variant={selectedTags.includes(tag) ? "default" : "outline"}
-                    className={`cursor-pointer rounded-md transition-all hover:opacity-80 ${isPressing ? "ring-2 ring-red-400 ring-offset-1" : ""}`}
-                  >
-                    {tag}
-                  </Badge>
-                </button>
-                {isPressing ? (
-                  <span className="pointer-events-none absolute inset-0 overflow-hidden rounded-md">
-                    <span className="absolute inset-0 animate-[grow_800ms_linear_forwards] rounded-md bg-red-400/20" />
-                  </span>
-                ) : null}
-              </span>
-            );
-          })}
-          {kind || selectedTags.length > 0 ? (
-            <button type="button" onClick={() => { setSelectedTags([]); setKind(""); }}>
-              <Badge variant="secondary" className="cursor-pointer rounded-md">
-                <X className="mr-0.5 size-3" />
-                清除
-              </Badge>
             </button>
-          ) : null}
+          ))}
+          {allTags.filter((tag) => tag !== FAVORITE_TAG).map((tag) => (
+            <button key={tag} className={chip} aria-pressed={selectedTags.includes(tag)} title={tag + " · 长按删除分类"}
+              onPointerDown={(e) => { if (e.button === 0) startTagPress(tag); }}
+              onPointerLeave={stopTagPress} onPointerUp={stopTagPress} onPointerCancel={stopTagPress}
+              onContextMenu={(e) => e.preventDefault()}
+              onKeyDown={(e) => { if (e.key === "Delete") setTagDeleteTarget(tag); }}
+              onClick={() => { if (!tagDeleteTarget) toggleFilterTag(tag); }}>
+              <span className="max-w-40 truncate">{tag}</span>
+              {pressingTag === tag && <span className="pointer-events-none absolute inset-0 origin-left animate-[grow_800ms_linear_forwards] bg-status-danger-fg/25" />}
+            </button>
+          ))}
+        </div>
+        {filters > 0 && <button className={chip} onClick={clearFilters}>清除</button>}
+        <div className="ml-auto hidden md:block">{selectionControls}</div>
+        <label className="flex shrink-0 items-center ml-1 gap-2 whitespace-nowrap text-xs md:hidden">
+          <Checkbox checked={currentPageSelected} disabled={locked || !currentRows.length}
+            onCheckedChange={(checked) => togglePaths(currentRows.map(imageKey), Boolean(checked))} />全选
+        </label>
       </div>
-
-      {/* Storage Stats Panel */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3 mb-4">
-        {storage ? (
-          <>
-            <div className="rounded-xl border border-stone-200 bg-white/80 p-3">
-              <div className="text-xs text-stone-500">磁盘总量</div>
-              <div className="text-lg font-bold text-stone-800">{storage.disk_total_mb >= 1024 ? `${(storage.disk_total_mb / 1024).toFixed(1)} GB` : `${storage.disk_total_mb} MB`}</div>
-            </div>
-            <div className="rounded-xl border border-stone-200 bg-white/80 p-3">
-              <div className="text-xs text-stone-500">剩余空间</div>
-              <div className={`text-lg font-bold ${storage.disk_free_mb < 200 ? "text-red-500" : storage.disk_free_mb < 500 ? "text-yellow-500" : "text-green-600"}`}>{storage.disk_free_mb >= 1024 ? `${(storage.disk_free_mb / 1024).toFixed(1)} GB` : `${storage.disk_free_mb} MB`}</div>
-            </div>
-            <div className="rounded-xl border border-stone-200 bg-white/80 p-3">
-              <div className="text-xs text-stone-500">图片数量</div>
-              <div className="text-lg font-bold text-stone-800">{storage.image_count}</div>
-            </div>
-            <div className="rounded-xl border border-stone-200 bg-white/80 p-3">
-              <div className="text-xs text-stone-500">图片占用</div>
-              <div className="text-lg font-bold text-stone-800">{storage.image_size_mb >= 1024 ? `${(storage.image_size_mb / 1024).toFixed(1)} GB` : `${storage.image_size_mb} MB`}</div>
-            </div>
-            <div className="rounded-xl border border-stone-200 bg-white/80 p-3 col-span-2 flex items-center gap-2 flex-wrap">
-              <span className="text-xs text-stone-500 w-full">快捷操作</span>
-              <Button size="sm" variant="outline" className="h-7 text-xs" disabled={storageLoading} onClick={() => { void loadStorage(); }}>
-                <RefreshCw className={`size-3 mr-1 ${storageLoading ? "animate-spin" : ""}`} />刷新
-              </Button>
-              <Button size="sm" variant="outline" className="h-7 text-xs"
-                onClick={async () => {
-                  try { const r = await compressAllImages(); setCompressResult(`已压缩${r.saved_mb}MB`); void loadStorage(); }
-                  catch { setCompressResult("压缩失败"); }
-                }}>
-                🗜️ 压缩优化
-              </Button>
-              <Button size="sm" variant="outline" className="h-7 text-xs border-rose-200 text-rose-600"
-                onClick={() => setDeleteMode("byDate")}>
-                🗑️ 按日期删除
-              </Button>
-              <Button size="sm" variant="outline" className="h-7 text-xs border-rose-200 text-rose-600"
-                onClick={() => { setDeleteConversationId(""); setDeleteMode("byConversation"); }}>
-                🗑️ 按会话删除
-              </Button>
-              <Popover>
-                <PopoverTrigger asChild>
-                  <Button size="sm" variant="outline" className="h-7 text-xs">
-                    <Download className="mr-1 size-3" />
-                    导出
-                    <ChevronDown className="ml-1 size-3 opacity-60" />
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent align="start" className="w-56 p-1">
-                  <button
-                    type="button"
-                    disabled={totalCount === 0 || isExportingUrls}
-                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-stone-700 transition hover:bg-stone-100 disabled:opacity-50"
-                    onClick={() => void handleExportFilteredUrls()}
-                  >
-                    <Download className="size-3.5 text-stone-400" />
-                    {isExportingUrls ? "正在导出..." : `导出当前筛选 URL（${totalCount}）`}
-                  </button>
-                </PopoverContent>
-              </Popover>
-              <form onSubmit={async (e) => { e.preventDefault();
-                try {
-                  const r = await deleteToTarget(targetFreeMb);
-                  toast.success(`已删除 ${r.removed} 张图片，释放 ${r.freed_mb ?? 0}MB`);
-                  void loadStorage();
-                } catch { toast.error("清理失败"); }
-              }} className="flex items-center gap-1">
-                <Button size="sm" variant="outline" className="h-7 text-xs border-amber-200 text-amber-700" type="submit">
-                  🧹 清理至
-                </Button>
-                <Input className="h-7 w-14 text-xs text-center px-1" type="number" min={50} value={targetFreeMb}
-                  onChange={(e) => setTargetFreeMb(Number(e.target.value) || 500)} />
-                <span className="text-xs text-stone-400">MB 剩余</span>
-              </form>
-              {compressResult ? <span className="text-xs text-green-600 ml-1">{compressResult}</span> : null}
-            </div>
-          </>
-        ) : (
-          <div className="rounded-xl border border-stone-200 bg-white/80 p-3 col-span-full text-center text-sm text-stone-400">
-            {storageLoading ? "加载存储信息..." : "存储信息加载失败"}
+      {selectedPaths.length > 0 && bottomMode === "selection" && (
+        <div role="toolbar" aria-label="批量操作" className="fixed inset-x-0 bottom-0 z-40 whitespace-nowrap md:inset-x-auto md:bottom-5 md:left-1/2 md:-translate-x-1/2">
+          <div className="liquid-dock hidden items-center gap-3 rounded-full px-5 py-2.5 text-sm md:flex">
+            {selectionActions}
           </div>
-        )}
-      </div>
+          <div className="apple-nav flex h-[calc(56px+env(safe-area-inset-bottom))] items-center justify-between gap-1 border-t border-b-0 border-border px-3 pb-[env(safe-area-inset-bottom)] text-xs whitespace-nowrap md:hidden">
+            {selectionActions}
+          </div>
+        </div>
+      )}
+
+      <Sheet open={storageOpen} onOpenChange={setStorageOpen}>
+        <SheetContent side="right" className="w-full gap-5 bg-chrome px-5 pb-[calc(1.5rem+env(safe-area-inset-bottom))] text-sm sm:max-w-md">
+          <SheetHeader className="border-b border-border px-0">
+            <SheetTitle className="flex items-center gap-2"><HardDrive className="size-5" />存储与磁盘运维</SheetTitle>
+          </SheetHeader>
+          <div className="bento-card space-y-4 p-4 tabular-nums">
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">磁盘总量 {storage && formatMb(storage.disk_total_mb)}</span>
+              <Button size="sm" variant="outline" disabled={storageLoading} onClick={() => void loadStorage()}>
+                <RefreshCw className={storageLoading ? "animate-spin" : ""} />刷新
+              </Button>
+            </div>
+            {storage ? (
+              <>
+                <div className={cn("flex justify-between font-medium", tone)}>
+                  <span>剩余空间 {formatMb(storage.disk_free_mb)}</span><span>已用 {used.toFixed(1)}%</span>
+                </div>
+                {meter}
+                <div className="flex justify-between flex-wrap gap-2 rounded-2xl bg-surface-sunken/60 p-3">
+                  <span>图片 {storage.image_count} 张</span><span>占用 {formatMb(storage.image_size_mb)}</span>
+                </div>
+              </>
+            ) : <p>{storageLoading ? "正在读取磁盘…" : "无法读取磁盘，请刷新重试"}</p>}
+          </div>
+          <div className="space-y-2">
+            <Button variant="outline" size="sm" className="w-full justify-start" disabled={locked} onClick={async () => {
+              setBusy("compress");
+              setCompressResult("");
+              try {
+                const result = await compressAllImages();
+                setCompressResult(`已压缩 ${result.compressed} 张，节省 ${result.saved_mb} MB`);
+                void loadStorage();
+                void loadImagesRef.current();
+              } catch { setCompressResult("压缩失败"); }
+              finally { setBusy(null); }
+            }}>
+              {busy === "compress" ? <LoaderCircle className="animate-spin" /> : <Minimize2 />}无损压缩优化
+            </Button>
+            {compressResult && <p role="status" className="px-3 text-xs text-muted-foreground">{compressResult}</p>}
+            {exportButton("outline")}
+          </div>
+          <div className="space-y-3 rounded-2xl bg-surface-sunken/60 p-4">
+            <h3 className="font-medium">删除图片</h3>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" className={cn(danger, "flex-1")} variant="outline" disabled={locked} onClick={() => {
+                setStorageOpen(false);
+                setDeleteMode("byDate");
+              }}><CalendarDays />按日期删除</Button>
+              <Button size="sm" className={cn(danger, "flex-1")} variant="outline" disabled={locked} onClick={() => {
+                setStorageOpen(false);
+                setDeleteConversationId("");
+                setDeleteMode("byConversation");
+              }}><MessagesSquare />按会话删除</Button>
+            </div>
+          </div>
+          <form className="space-y-3 rounded-2xl bg-surface-sunken/60 p-4" onSubmit={async (event) => {
+            event.preventDefault();
+            if (locked || !targetFreeMb) return;
+            const epoch = filterEpoch.current;
+            setBusy("clean");
+            try {
+              const result = await deleteToTarget(targetFreeMb);
+              toast.success(`已删除 ${result.removed} 张图片，释放 ${result.freed_mb ?? 0} MB`);
+              void loadStorage();
+              if (epoch === filterEpoch.current) {
+                setSelectedPaths([]);
+                void loadImages();
+              }
+            } catch { toast.error("清理失败"); }
+            finally { setBusy(null); }
+          }}>
+            <label htmlFor="target-free" className="font-medium">清理至目标剩余空间</label>
+            <p className="text-xs text-muted-foreground">执行清理会永久删除图片，请先核对目标值。</p>
+            <div className="flex items-center gap-2 whitespace-nowrap">
+              <Input id="target-free" className="h-9 min-w-0 flex-1 rounded-full bg-surface text-base tabular-nums md:text-sm" type="number" min={50} required
+                value={targetFreeMb || ""} onChange={(event) => setTargetFreeMb(Number(event.target.value))} />
+              MB 剩余
+              <Button type="submit" variant="destructive" disabled={locked}>
+                {busy === "clean" ? <LoaderCircle className="animate-spin" /> : <Brush />}执行
+              </Button>
+            </div>
+          </form>
+        </SheetContent>
+      </Sheet>
 
       {/* Delete by date dialog */}
       <Dialog open={deleteMode === "byDate"} onOpenChange={() => setDeleteMode(null)}>
         <DialogContent className="sm:max-w-md rounded-2xl">
-          <DialogHeader><DialogTitle>按日期删除图片</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>删除截至所选日期的图片（包含当天）</DialogTitle></DialogHeader>
           <div className="space-y-4">
             <div className="flex items-center gap-2">
-              <label className="text-sm text-stone-600 shrink-0">删除</label>
-              <Input className="h-9 text-sm" type="date" value={deleteStartDate} onChange={(e) => setDeleteStartDate(e.target.value)} />
-              <span className="text-sm text-stone-400">之前的图片</span>
+              <label htmlFor="delete-cutoff" className="text-sm text-muted-foreground shrink-0">截止日期</label>
+              <Input id="delete-cutoff" className="h-9 min-w-0 flex-1 text-base md:text-sm" type="date" disabled={isDeleting} value={deleteStartDate} onChange={(e) => setDeleteStartDate(e.target.value)} />
             </div>
-            <p className="text-xs text-stone-500">此操作不可撤销，将永久删除所有匹配日期的图片及其缩略图。</p>
+            <p className="text-sm text-muted-foreground">
+              {deleteStartDate
+                ? `确认永久删除截至 ${deleteStartDate}（包含当天）的所有图片及其缩略图吗？此操作不可撤销。`
+                : "请选择截止日期。删除范围包含所选日期当天及此前的图片和缩略图。"}
+            </p>
           </div>
           <DialogFooter>
             <Button variant="ghost" onClick={() => setDeleteMode(null)}>取消</Button>
@@ -851,7 +892,7 @@ function ImageManagerContent() {
                 finally { setIsDeleting(false); }
               }}>
               {isDeleting ? <LoaderCircle className="size-4 animate-spin" /> : null}
-              确认删除
+              确认删除（含当天）
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -863,7 +904,7 @@ function ImageManagerContent() {
           <DialogHeader><DialogTitle>按会话删除图片</DialogTitle></DialogHeader>
           <div className="space-y-4">
             <div className="flex items-center gap-2">
-              <label className="text-sm text-stone-600 shrink-0">会话</label>
+              <label className="text-sm text-muted-foreground shrink-0">会话</label>
               <ConversationFilter
                 conversations={conversations}
                 unlinkedCount={unlinkedTotal}
@@ -875,16 +916,16 @@ function ImageManagerContent() {
                 triggerClassName="flex-1"
               />
             </div>
-            <p className="text-xs text-stone-500">
+            <p className="text-xs text-muted-foreground">
               {deleteConversationId
                 ? `将删除「${conversationDisplayLabel(conversations, deleteConversationId, "未关联")}」的全部 ${deleteTargetConversationTotal} 张图片（不受当前日期与筛选影响），包含缩略图与标签。`
                 : "选择会话或「未关联」后，将删除其全部图片。"}
             </p>
-            <p className="text-xs text-rose-500">此操作不可撤销；对应会话的历史记录里这些图会显示为失效图片。</p>
+            <p className="text-xs text-status-danger-fg">此操作不可撤销；对应会话的历史记录里这些图会显示为失效图片。</p>
           </div>
           <DialogFooter>
             <Button variant="ghost" onClick={() => setDeleteMode(null)}>取消</Button>
-            <Button variant="destructive" disabled={!deleteConversationId || isDeleting}
+            <Button variant="destructive" disabled={!deleteConversationId || locked}
               onClick={() => void confirmDelete()}>
               {isDeleting ? <LoaderCircle className="size-4 animate-spin" /> : null}
               确认删除
@@ -893,359 +934,252 @@ function ImageManagerContent() {
         </DialogContent>
       </Dialog>
 
-      <Card ref={listCardRef} className="rounded-2xl border-white/80 bg-white/90 shadow-sm">
-        <CardContent className="p-0">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 px-5 py-4">
-            <div className="flex flex-wrap items-center gap-3 text-sm text-stone-600">
-              <ImageIcon className="size-4" />
-              共 {totalCount} 张
-              {kind || selectedTags.length > 0 ? <span className="text-stone-400">（筛选自 {unfilteredTotalCount} 张）</span> : null}
-              <label className="flex items-center gap-2">
-                <Checkbox className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={currentPageSelected} disabled={isSelectingAll || isDeleting} onCheckedChange={(checked) => togglePaths(currentRows.map(imageKey), Boolean(checked))} />
-                本页全选
-              </label>
-              <label className="flex items-center gap-2">
-                <Checkbox className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={allSelected} disabled={isSelectingAll || isDeleting || totalCount === 0} onCheckedChange={(checked) => void handleToggleSelectAllMatching(Boolean(checked))} />
-                {isSelectingAll ? "全选中..." : "全选结果"}
-              </label>
-              {selectedPaths.length > 0 ? <span>已选 {selectedPaths.length} 张</span> : null}
-            </div>
-            <div className="flex items-center gap-2">
-              <Button variant="ghost" className="h-8 rounded-lg px-3 text-stone-500" onClick={() => void loadImages()} disabled={isLoading}>
-                <RefreshCw className={`size-4 ${isLoading ? "animate-spin" : ""}`} />
-                刷新
-              </Button>
-              <button type="button" className="text-sm text-stone-500 hover:text-stone-900 disabled:text-stone-300" onClick={() => setSelectedPaths([])} disabled={isSelectingAll || selectedPaths.length === 0 || isDeleting}>
-                取消选择
-              </button>
-              <Button variant="outline" className="h-8 rounded-lg border-stone-200 bg-white px-3 text-stone-600 hover:bg-stone-50" onClick={() => void handleBatchDownload()} disabled={isSelectingAll || selectedPaths.length === 0 || isDownloading || isDeleting}>
-                {isDownloading ? <LoaderCircle className="size-4 animate-spin" /> : <Download className="size-4" />}
-                下载所选
-              </Button>
-              <Button variant="outline" className="h-8 rounded-lg border-rose-200 bg-white px-3 text-rose-600 hover:bg-rose-50" onClick={() => setDeleteMode("selected")} disabled={isSelectingAll || selectedPaths.length === 0 || isDeleting}>
-                <Trash2 className="size-4" />
-                删除所选
-              </Button>
-            </div>
-          </div>
-          <div className="grid gap-0 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {currentRows.map((item, imageIndex) => {
-              return (
-              <div key={item.rel} className="group border-r border-b border-stone-100 p-4 transition hover:bg-stone-50 dark:hover:bg-white/5">
-                <div className="relative">
-                  <button
-                    type="button"
-                    style={{ aspectRatio: resolveThumbnailAspect(item, thumbnailRatio) }}
-                    className="relative block w-full cursor-zoom-in overflow-hidden rounded-lg bg-stone-100 text-left"
-                    onClick={() => {
-                      setLightboxIndex(imageIndex);
-                      setLightboxOpen(true);
-                    }}
-                  >
-                    <img
-                      src={item.url}
-                      alt={item.name}
-                      loading="lazy"
-                      decoding="async"
-                      className="h-full w-full object-contain transition group-hover:scale-[1.02]"
-                    />
-                    <span className="absolute right-2 bottom-2 rounded-full bg-black/50 p-2 text-white opacity-100 transition sm:opacity-0 sm:group-hover:opacity-100">
-                      <Maximize2 className="size-4" />
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className={cn(
-                      "absolute top-2 left-2 z-10 inline-flex size-7 items-center justify-center rounded-full text-white shadow-sm transition",
-                      isFavorite(item)
-                        ? "bg-amber-500 hover:bg-amber-600"
-                        : "bg-black/45 hover:bg-amber-500",
-                    )}
-                    title={isFavorite(item) ? "取消收藏" : "收藏（加入「收藏」分类）"}
-                    aria-label={isFavorite(item) ? "取消收藏" : "收藏"}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleToggleFavorite(item);
-                    }}
-                  >
-                    <Star className={cn("size-3.5", isFavorite(item) ? "fill-current" : "")} />
-                  </button>
-                  <button
-                    type="button"
-                    className="absolute top-2 right-2 z-10 inline-flex size-7 items-center justify-center rounded-full bg-black/50 text-white opacity-100 transition hover:bg-red-600 sm:opacity-0 sm:group-hover:opacity-100"
-                    title="删除图片"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      openDeleteDialog(item);
-                    }}
-                  >
-                    <Trash2 className="size-3.5" />
-                  </button>
+      <div className="grid grid-cols-2 gap-4 md:grid-cols-4 md:gap-5">
+        {currentRows.map((item, imageIndex) => {
+          const key = imageKey(item);
+          const selected = selectedSet.has(key);
+          const favorite = isFavorite(item);
+          const conversation = item.conversation_id ? item.conversation_title || "未命名会话" : item.is_reference ? "参考图" : "未关联会话";
+          return (
+            <article key={key} className="min-w-0">
+              <div className={cn("group relative isolate overflow-hidden rounded-[20px] bg-surface-sunken shadow-[var(--card-shadow)]", selected && "viewfinder-selected after:rounded-[16px]")}>
+                <button type="button" style={{ aspectRatio: resolveThumbnailAspect(item, thumbnailRatio) }}
+                  className="block w-full cursor-zoom-in focus-visible:outline-offset-[-4px]"
+                  onClick={() => { setLightboxIndex(imageIndex); setLightboxOpen(true); }}>
+                  <img src={item.url} alt={item.name} loading="lazy" decoding="async" className="block h-full w-full object-contain transition-transform duration-300 group-hover:scale-[1.015]" />
+                </button>
+                <label className={cn("absolute top-2 left-2 cursor-pointer rounded-full bg-black/40 backdrop-blur-md", !selected && reveal)}>
+                  <Checkbox aria-label={`选择图片 ${imageIndex + 1}`} className="m-1.5 grid size-5 place-items-center rounded-full border-white/90 bg-transparent"
+                    checked={selected} disabled={locked} onCheckedChange={(checked) => togglePaths([key], Boolean(checked))} />
+                </label>
+                <button className={cn("absolute top-2 right-2 grid size-8 place-items-center rounded-full bg-black/45 text-white backdrop-blur-md", !favorite && reveal)}
+                  title={favorite ? "取消收藏" : "收藏"} aria-pressed={favorite} onClick={() => void handleToggleFavorite(item)}>
+                  <Star className={cn("size-4", favorite && "fill-status-warning-dot text-status-warning-dot")} />
+                </button>
+                <div className={cn("absolute inset-x-2 bottom-2 mx-auto flex max-w-48 justify-between rounded-full bg-black/50 p-0.5 text-white backdrop-blur-md [&_button]:grid [&_button]:h-8 [&_button]:flex-1 [&_button]:place-items-center [&_button]:rounded-full [&_button:hover]:bg-white/20 [&_svg]:size-4", reveal)}>
+                  <button title="查看来源" onClick={() => void showSources(item)}><Route /></button>
+                  <button title="下载图片" onClick={() => void handleSingleDownload(item)}><Download /></button>
+                  <button title="复制地址" onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(item.url);
+                      toast.success("图片地址已复制");
+                    } catch { toast.error("无法复制图片地址"); }
+                  }}><Copy /></button>
+                  <button title="删除图片" className="hover:bg-destructive-bg-hover" disabled={locked} onClick={() => openDeleteDialog(item)}><Trash2 /></button>
                 </div>
-                <div className="mt-3 space-y-2 text-xs text-stone-500">
-                  <div className="flex items-center justify-between gap-1">
-                    <div className="min-w-0">
-                      {item.conversation_id ? (
-                        <button
-                          type="button"
-                          className="flex w-full items-center gap-1 text-[11px] text-stone-500 transition hover:text-stone-900"
-                          title={`按会话筛选：${item.conversation_title || item.conversation_id}`}
-                          onClick={() => {
-                            setSelectedConversationId(item.conversation_id || "");
-                            setPage(1);
-                          }}
-                        >
-                          <MessagesSquare className="size-3 shrink-0" />
-                          <span className="truncate">{item.conversation_title || "未命名会话"}</span>
-                        </button>
-                      ) : (
-                        <span className="flex w-full items-center gap-1 text-[11px] text-stone-400">
-                          <MessagesSquare className="size-3 shrink-0" />
-                          {item.is_reference ? "参考图" : "未关联会话"}
-                        </span>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md px-1 py-0.5 text-[11px] text-stone-500 hover:bg-stone-100 hover:text-stone-900"
-                      onClick={() => void showSources(item)}
-                      title="查看来源"
-                    >
-                      <Route className="size-3" /> 查看来源
+              </div>
+              <div className="mt-3 space-y-1.5 px-1 pb-2 text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                  {item.conversation_id ? (
+                    <button className="flex min-w-0 max-w-full items-center gap-1 font-medium text-foreground hover:text-focus-accent" title={`按会话筛选：${conversation}`}
+                      onClick={() => { setSelectedConversationId(item.conversation_id || ""); setPage(1); }}>
+                      <MessagesSquare className="size-3 shrink-0" /><span className="truncate">{conversation}</span>
                     </button>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1 font-medium text-stone-700">
-                      <CalendarDays className="size-3.5" />
-                      {item.created_at}
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="size-8 rounded-lg text-stone-400 hover:bg-stone-100 hover:text-stone-700"
-                        onClick={() => void handleSingleDownload(item)}
-                        title="下载图片"
-                      >
-                        <Download className="size-4" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="size-8 rounded-lg text-stone-400 hover:bg-stone-100 hover:text-stone-700"
-                        onClick={() => {
-                          void navigator.clipboard.writeText(item.url);
-                          toast.success("图片地址已复制");
-                        }}
-                      >
-                        <Copy className="size-4" />
-                      </Button>
-                      <Checkbox className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={selectedSet.has(imageKey(item))} disabled={isSelectingAll || isDeleting} onCheckedChange={(checked) => togglePaths([imageKey(item)], Boolean(checked))} />
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span>{formatSize(item.size)}</span>
-                    <span>{item.width && item.height ? `${item.width} x ${item.height}` : "-"}</span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1">
-                    {item.is_reference ? (
-                      <Badge variant="outline" className="rounded-md border-sky-200 bg-sky-50 py-0 text-[10px] text-sky-700">
-                        参考图
-                      </Badge>
-                    ) : null}
+                  ) : <span className="truncate">{conversation}</span>}
+                  <time className="shrink-0 text-subtle-foreground" title={item.created_at}>
+                    <span className="sm:hidden">{item.created_at.slice(5, 16)}</span>
+                    <span className="hidden sm:inline">{item.created_at}</span>
+                  </time>
+                </div>
+                <div className="flex h-6 items-center gap-1">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto hide-scrollbar">
+                    <span>{item.width && item.height ? `${item.width}×${item.height}` : "—"} · {formatSize(item.size)}</span>
+                    {item.is_reference && <Badge variant="outline" className="shrink-0 text-xs">参考图</Badge>}
                     {(item.tags ?? []).map((tag) => (
-                      <Badge key={tag} variant="secondary" className="gap-0.5 rounded-md py-0 pr-0.5 text-[10px]">
+                      <Badge key={tag} variant="secondary" className="shrink-0 gap-0.5 rounded-full py-0 pr-0.5 text-xs">
                         {tag}
                         <button
                           type="button"
-                          className="inline-flex size-3.5 items-center justify-center rounded-full hover:bg-stone-300"
+                          aria-label={`移除标签 ${tag}`}
+                          className="inline-flex size-3.5 items-center justify-center rounded-full hover:bg-border-strong"
                           onClick={() => handleRemoveTag(item, tag)}
                         >
                           <X className="size-2.5" />
                         </button>
                       </Badge>
                     ))}
-                    <Popover open={tagEditTarget?.rel === item.rel} onOpenChange={(open) => { setTagEditTarget(open ? item : null); setTagInput(""); }}>
-                      <PopoverTrigger asChild>
-                        <button
-                          type="button"
-                          className="inline-flex size-5 items-center justify-center rounded-full border border-dashed border-stone-300 text-stone-400 hover:border-stone-500 hover:text-stone-600"
-                          title="添加标签"
-                        >
-                          <Plus className="size-3" />
-                        </button>
-                      </PopoverTrigger>
-                      <PopoverContent align="start" className="w-56 p-2">
-                        <div className="space-y-2">
-                          <div className="text-xs font-medium text-stone-500">添加标签</div>
-                          {allTags.filter((t) => !(item.tags ?? []).includes(t)).length > 0 ? (
-                            <div className="flex flex-wrap gap-1 border-b border-stone-100 pb-2">
-                              {allTags.filter((t) => !(item.tags ?? []).includes(t)).map((tag) => (
-                                <button
-                                  key={tag}
-                                  type="button"
-                                  onClick={() => {
-                                    void handleSetTags(item, [...(item.tags ?? []), tag]);
-                                    setTagEditTarget(null);
-                                  }}
-                                >
-                                  <Badge variant="outline" className="cursor-pointer rounded-md text-[10px] hover:bg-stone-100">
-                                    {tag}
-                                  </Badge>
-                                </button>
-                              ))}
-                            </div>
-                          ) : null}
-                          <div className="flex gap-1">
-                            <Input
-                              value={tagInput}
-                              onChange={(e) => setTagInput(e.target.value)}
-                              placeholder="输入标签名"
-                              className="h-8 text-xs"
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                  e.preventDefault();
-                                  handleAddTag(item);
-                                }
-                              }}
-                            />
-                            <Button
-                              size="icon"
-                              variant="outline"
-                              className="size-8 shrink-0"
-                              onClick={() => handleAddTag(item)}
-                            >
-                              <Plus className="size-3.5" />
-                            </Button>
-                          </div>
-                        </div>
-                      </PopoverContent>
-                    </Popover>
                   </div>
+                  <Popover open={tagEditTarget?.rel === item.rel} onOpenChange={(open) => { setTagEditTarget(open ? item : null); setTagInput(""); }}>
+                    <PopoverTrigger asChild>
+                      <button
+                        type="button"
+                        className="inline-flex size-6 shrink-0 items-center justify-center rounded-full border border-dashed border-border-strong text-subtle-foreground hover:border-foreground hover:text-muted-foreground"
+                        title="添加标签"
+                      >
+                        <Plus className="size-3" />
+                      </button>
+                    </PopoverTrigger>
+                    <PopoverContent align="start" className="w-64 rounded-2xl p-3">
+                      <div className="space-y-2">
+                        <div className="text-xs font-medium text-muted-foreground">添加标签</div>
+                        {allTags.filter((t) => !(item.tags ?? []).includes(t)).length > 0 ? (
+                          <div className="flex max-h-40 flex-wrap gap-1 overflow-auto border-b border-border pb-2">
+                            {allTags.filter((t) => !(item.tags ?? []).includes(t)).map((tag) => (
+                              <button
+                                key={tag}
+                                type="button"
+                                onClick={() => {
+                                  void handleSetTags(item, [...(item.tags ?? []), tag]);
+                                  setTagEditTarget(null);
+                                }}
+                              >
+                                <Badge variant="outline" className="cursor-pointer rounded-full text-xs hover:bg-surface-sunken">
+                                  {tag}
+                                </Badge>
+                              </button>
+                            ))}
+                          </div>
+                        ) : null}
+                        <div className="flex gap-1">
+                          <Input
+                            value={tagInput}
+                            onChange={(e) => setTagInput(e.target.value)}
+                            placeholder="输入标签名"
+                            className="h-8 rounded-full text-base md:text-xs"
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                                e.preventDefault();
+                                handleAddTag(item);
+                              }
+                            }}
+                          />
+                          <Button
+                            size="icon"
+                            variant="outline"
+                            aria-label="确认添加标签"
+                            className="size-8 shrink-0"
+                            onClick={() => handleAddTag(item)}
+                          >
+                            <Plus className="size-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+                    </PopoverContent>
+                  </Popover>
                 </div>
               </div>
-            )})}
-          </div>
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-stone-100 px-4 py-3 text-sm text-stone-500">
-            <span>第 {safePage} / {pageCount} 页，共 {totalCount} 张</span>
-            <Select
-              value={String(pageSize)}
-              onValueChange={(value) => {
-                const next = Number(value);
-                if (!(PAGE_SIZE_OPTIONS as readonly number[]).includes(next)) return;
-                setPageSize(next);
-                setPage(1);
-                scrollToListTop();
-                try {
-                  window.localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(next));
-                } catch {
-                  // 忽略本地存储写入失败
+            </article>
+          );
+        })}
+      </div>
+      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border mt-8 py-5 text-xs tabular-nums text-muted-foreground">
+        <span>第 {safePage} / {pageCount} 页，共 {totalCount} 张</span>
+        <Select
+          value={String(pageSize)}
+          onValueChange={(value) => {
+            const next = Number(value);
+            if (!(PAGE_SIZE_OPTIONS as readonly number[]).includes(next)) return;
+            setPageSize(next);
+            setPage(1);
+            scrollToListTop();
+            try {
+              window.localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(next));
+            } catch {
+              // 忽略本地存储写入失败
+            }
+          }}
+        >
+          <SelectTrigger className="h-9 w-[104px] rounded-full border-border bg-surface text-xs text-muted-foreground">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {PAGE_SIZE_OPTIONS.map((size) => (
+              <SelectItem key={size} value={String(size)}>
+                {size} 张/页
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="outline"
+            size="icon"
+            className="size-9 rounded-full border-border bg-surface"
+            disabled={safePage <= 1}
+            title="首页"
+            aria-label="首页"
+            onClick={() => goToPage(1)}
+          >
+            <ChevronsLeft className="size-4" />
+          </Button>
+          <Button
+            variant="outline"
+            size="icon"
+            className="size-9 rounded-full border-border bg-surface"
+            disabled={safePage <= 1}
+            title="上一页"
+            aria-label="上一页"
+            onClick={() => goToPage(safePage - 1)}
+          >
+            <ChevronLeft className="size-4" />
+          </Button>
+          <Button
+            variant="outline"
+            size="icon"
+            className="size-9 rounded-full border-border bg-surface"
+            disabled={safePage >= pageCount}
+            title="下一页"
+            aria-label="下一页"
+            onClick={() => goToPage(safePage + 1)}
+          >
+            <ChevronRight className="size-4" />
+          </Button>
+          <Button
+            variant="outline"
+            size="icon"
+            className="size-9 rounded-full border-border bg-surface"
+            disabled={safePage >= pageCount}
+            title="末页"
+            aria-label="末页"
+            onClick={() => goToPage(pageCount)}
+          >
+            <ChevronsRight className="size-4" />
+          </Button>
+        </div>
+        {pageCount > 1 ? (
+          <div className="flex items-center gap-1.5">
+            <Input
+              type="number"
+              min={1}
+              max={pageCount}
+              inputMode="numeric"
+              value={jumpPageInput}
+              onChange={(event) => setJumpPageInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  handleJumpPage();
                 }
               }}
+              placeholder={`1-${pageCount}`}
+              aria-label="跳转到指定页码"
+              className="h-9 w-24 rounded-full border-border bg-surface px-2.5 text-center text-base md:text-sm"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-9 rounded-full border-border bg-surface px-3 text-xs"
+              disabled={!jumpPageInput.trim()}
+              onClick={handleJumpPage}
             >
-              <SelectTrigger className="h-9 w-[104px] rounded-lg border-stone-200 bg-white text-xs text-stone-600">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {PAGE_SIZE_OPTIONS.map((size) => (
-                  <SelectItem key={size} value={String(size)}>
-                    {size} 张/页
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <div className="flex items-center gap-1.5">
-              <Button
-                variant="outline"
-                size="icon"
-                className="size-9 rounded-lg border-stone-200 bg-white"
-                disabled={safePage <= 1}
-                title="首页"
-                aria-label="首页"
-                onClick={() => goToPage(1)}
-              >
-                <ChevronsLeft className="size-4" />
-              </Button>
-              <Button
-                variant="outline"
-                size="icon"
-                className="size-9 rounded-lg border-stone-200 bg-white"
-                disabled={safePage <= 1}
-                title="上一页"
-                aria-label="上一页"
-                onClick={() => goToPage(safePage - 1)}
-              >
-                <ChevronLeft className="size-4" />
-              </Button>
-              <Button
-                variant="outline"
-                size="icon"
-                className="size-9 rounded-lg border-stone-200 bg-white"
-                disabled={safePage >= pageCount}
-                title="下一页"
-                aria-label="下一页"
-                onClick={() => goToPage(safePage + 1)}
-              >
-                <ChevronRight className="size-4" />
-              </Button>
-              <Button
-                variant="outline"
-                size="icon"
-                className="size-9 rounded-lg border-stone-200 bg-white"
-                disabled={safePage >= pageCount}
-                title="末页"
-                aria-label="末页"
-                onClick={() => goToPage(pageCount)}
-              >
-                <ChevronsRight className="size-4" />
-              </Button>
-            </div>
-            {pageCount > 1 ? (
-              <div className="flex items-center gap-1.5">
-                <Input
-                  type="number"
-                  min={1}
-                  max={pageCount}
-                  inputMode="numeric"
-                  value={jumpPageInput}
-                  onChange={(event) => setJumpPageInput(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      handleJumpPage();
-                    }
-                  }}
-                  placeholder={`1-${pageCount}`}
-                  aria-label="跳转到指定页码"
-                  className="h-9 w-24 rounded-lg border-stone-200 bg-white px-2.5 text-center text-sm"
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-9 rounded-lg border-stone-200 bg-white px-3 text-xs"
-                  disabled={!jumpPageInput.trim()}
-                  onClick={handleJumpPage}
-                >
-                  跳转
-                </Button>
-              </div>
-            ) : null}
+              跳转
+            </Button>
           </div>
-          {!isLoading && totalCount === 0 ? <div className="px-6 py-14 text-center text-sm text-stone-500">没有找到图片</div> : null}
-        </CardContent>
-      </Card>
+        ) : null}
+      </div>
+      {!isLoading && totalCount === 0 ? <div className="px-6 py-14 text-center text-sm text-muted-foreground">没有找到图片</div> : null}
 
       <Dialog open={dialogVisible} onOpenChange={(open) => { if (!open) closeDialog(); }}>
         <DialogContent className="max-w-sm overflow-hidden rounded-2xl">
           <DialogHeader>
             <DialogTitle className="pr-8">确认删除</DialogTitle>
           </DialogHeader>
-          <p className="text-sm text-stone-600">
+          <p className="text-sm text-muted-foreground">
             确定要删除这张图片吗？此操作不可恢复。
           </p>
           {deleteTarget ? (
-            <div className="flex items-center gap-3 overflow-hidden rounded-xl border border-stone-200 bg-stone-50 p-3">
+            <div className="flex items-center gap-3 overflow-hidden rounded-xl border border-border bg-surface-sunken p-3">
               <img
                 src={deleteTarget.url}
                 alt=""
@@ -1253,18 +1187,18 @@ function ImageManagerContent() {
                 decoding="async"
                 className="size-16 shrink-0 rounded-lg object-cover"
               />
-              <div className="min-w-0 overflow-hidden text-xs text-stone-500">
-                <div className="truncate font-medium text-stone-700">{deleteTarget.name}</div>
+              <div className="min-w-0 overflow-hidden text-xs text-muted-foreground">
+                <div className="truncate font-medium text-foreground">{deleteTarget.name}</div>
                 <div className="truncate">{deleteTarget.created_at}</div>
                 <div>{formatSize(deleteTarget.size)}</div>
               </div>
             </div>
           ) : null}
           <DialogFooter>
-            <Button variant="outline" onClick={closeDialog} className="rounded-xl">
+            <Button variant="outline" onClick={closeDialog}>
               取消
             </Button>
-            <Button variant="destructive" onClick={() => void handleDelete()} className="rounded-xl">
+            <Button variant="destructive" onClick={() => void handleDelete()}>
               <Trash2 className="mr-1 size-4" />
               删除
             </Button>
@@ -1308,7 +1242,7 @@ function ImageManagerContent() {
           <div className="max-h-[60dvh] space-y-2 overflow-y-auto">
             {sources === null ? <LoaderCircle className="mx-auto size-5 animate-spin" /> : null}
             {sources?.length === 0 ? (
-              <p className="py-4 text-sm text-stone-500">当前账号没有可查看的来源会话。</p>
+              <p className="py-4 text-sm text-muted-foreground">当前账号没有可查看的来源会话。</p>
             ) : null}
             {sources?.map((source) => {
               const params = new URLSearchParams({
@@ -1318,17 +1252,17 @@ function ImageManagerContent() {
                 image: source.image_id,
               });
               return (
-                <a
+                <Link
                   key={params.toString()}
-                  href={`/image?${params}`}
+                  href={`/image/?${params}`}
                   onClick={rememberView}
-                  className="flex items-center gap-2 rounded-xl border border-stone-200 px-3 py-2.5 text-sm hover:bg-stone-50 dark:border-white/10 dark:hover:bg-white/5"
+                  className="flex items-center gap-2 rounded-xl border border-border px-3 py-2.5 text-sm hover:bg-surface-sunken"
                 >
                   <Badge variant="secondary">{source.kind === "result" ? "生成于" : "用作参考图"}</Badge>
                   <span className="min-w-0 flex-1 truncate">{source.title || "未命名会话"}</span>
-                  <span className="shrink-0 text-xs text-stone-500">第 {source.turn_number} 轮</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">第 {source.turn_number} 轮</span>
                   <ChevronRight className="size-4" />
-                </a>
+                </Link>
               );
             })}
           </div>
@@ -1339,14 +1273,14 @@ function ImageManagerContent() {
           <DialogHeader className="gap-2">
             <DialogTitle>删除所选图片</DialogTitle>
           </DialogHeader>
-          <p className="text-sm text-stone-600">
+          <p className="text-sm text-muted-foreground">
             确认删除 {selectedCount} 张图片吗？仍在使用的参考图、遮罩和共用图片会跳过。删除后无法恢复。
           </p>
           <DialogFooter>
-            <Button variant="outline" className="rounded-xl" onClick={() => setDeleteMode(null)} disabled={isDeleting}>
+            <Button variant="outline" onClick={() => setDeleteMode(null)} disabled={isDeleting}>
               取消
             </Button>
-            <Button className="rounded-xl bg-rose-600 text-white hover:bg-rose-700" onClick={() => void confirmDelete()} disabled={isDeleting || selectedCount === 0}>
+            <Button variant="destructive" onClick={() => void confirmDelete()} disabled={isDeleting || selectedCount === 0}>
               {isDeleting ? <LoaderCircle className="size-4 animate-spin" /> : null}
               确认删除
             </Button>
@@ -1358,16 +1292,15 @@ function ImageManagerContent() {
           <DialogHeader>
             <DialogTitle>删除标签</DialogTitle>
           </DialogHeader>
-          <p className="text-sm text-stone-600">
+          <p className="text-sm text-muted-foreground">
             确定要删除标签 <span className="font-semibold">"{tagDeleteTarget}"</span> 吗？将从所有图片中移除该标签。
           </p>
           <DialogFooter>
-            <Button variant="outline" className="rounded-xl" onClick={() => setTagDeleteTarget(null)}>
+            <Button variant="outline" onClick={() => setTagDeleteTarget(null)}>
               取消
             </Button>
             <Button
               variant="destructive"
-              className="rounded-xl"
               onClick={() => {
                 if (tagDeleteTarget) void handleDeleteTag(tagDeleteTarget);
                 setTagDeleteTarget(null);
@@ -1385,7 +1318,7 @@ function ImageManagerContent() {
 export default function ImageManagerPage() {
   const { isCheckingAuth, session } = useAuthGuard(["admin"]);
   if (isCheckingAuth || !session || session.role !== "admin") {
-    return <div className="flex min-h-[40vh] items-center justify-center"><LoaderCircle className="size-5 animate-spin text-stone-400" /></div>;
+    return <div className="flex min-h-[40vh] items-center justify-center"><LoaderCircle className="size-5 animate-spin text-subtle-foreground" /></div>;
   }
   return <ImageManagerContent />;
 }

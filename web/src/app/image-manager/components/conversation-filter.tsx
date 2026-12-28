@@ -87,26 +87,28 @@ export function ConversationFilter({
       <PopoverTrigger asChild>
         <Button
           type="button"
-          variant="outline"
+          variant="secondary"
           disabled={disabled}
-          className={cn("h-10 max-w-[240px] justify-between gap-2 rounded-xl border-stone-200 bg-white px-3 text-stone-700", triggerClassName)}
+          className={cn("h-9 w-full min-w-0 justify-between gap-1.5 rounded-full px-3.5 text-xs",
+            value ? "bg-foreground text-canvas hover:bg-foreground/90" : "bg-surface-sunken/70 hover:bg-surface-sunken",
+            triggerClassName)}
         >
           <span className="flex min-w-0 items-center gap-1.5">
-            <MessagesSquare className="size-4 shrink-0 text-stone-400" />
+            <MessagesSquare className="size-4 shrink-0 opacity-75" />
             <span className="truncate">{currentLabel}</span>
           </span>
-          <ChevronsUpDown className="size-3.5 shrink-0 text-stone-400" />
+          <ChevronsUpDown className="size-3.5 shrink-0 opacity-75" />
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-72 p-2">
         <div className="space-y-2">
           <div className="relative">
-            <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-stone-400" />
+            <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-subtle-foreground" />
             <Input
               value={keyword}
               onChange={(event) => setKeyword(event.target.value)}
               placeholder="搜索会话标题"
-              className="h-8 pl-7 text-xs"
+              className="h-9 rounded-full pl-7 text-base md:text-sm"
             />
           </div>
           <div className="max-h-64 space-y-0.5 overflow-y-auto">
@@ -129,7 +131,7 @@ export function ConversationFilter({
               />
             ))}
             {options.length === 0 ? (
-              <p className="px-2 py-3 text-center text-xs text-stone-400">没有匹配的会话</p>
+              <p className="px-2 py-3 text-center text-xs text-subtle-foreground">没有匹配的会话</p>
             ) : null}
           </div>
         </div>
@@ -154,14 +156,14 @@ function ConversationOption({
       type="button"
       onClick={onSelect}
       className={cn(
-        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition",
-        active ? "bg-stone-100 text-stone-900" : "text-stone-600 hover:bg-stone-50",
+        "flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-xs transition-colors",
+        active ? "bg-surface-sunken text-foreground" : "text-muted-foreground hover:bg-surface-sunken",
       )}
     >
-      <Check className={cn("size-3.5 shrink-0", active ? "text-stone-900" : "text-transparent")} />
+      <Check className={cn("size-3.5 shrink-0", active ? "text-foreground" : "text-transparent")} />
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {count !== null ? (
-        <Badge variant="secondary" className="shrink-0 rounded-md px-1.5 py-0 text-[10px]">
+        <Badge variant="secondary" className="shrink-0 rounded-full px-1.5 py-0 text-xs">
           {count}
         </Badge>
       ) : null}

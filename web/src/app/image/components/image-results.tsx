@@ -1,7 +1,8 @@
 "use client";
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Brush, Clock3, Download, Ellipsis, EyeOff, ImageIcon, ImageOff, LoaderCircle, RotateCcw, Sparkles, Star, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Copy, Brush, Clock3, Download, Ellipsis, EyeOff, ImageIcon, ImageOff, LoaderCircle, RotateCcw, Sparkles, Star, Trash2 } from "lucide-react";
 
 import { getImageThumbnailUrl } from "@/components/image-thumbnail";
 import { Button } from "@/components/ui/button";
@@ -46,17 +47,17 @@ function CoverMenu({ conversationId, imageKey, cover, onCardChange }: CoverActio
       <PopoverTrigger asChild>
         <button type="button" aria-label="图片封面操作" title={current ? "当前会话封面" : "封面操作"}
           className={cn(
-            "absolute top-1.5 right-1.5 flex size-7 items-center justify-center rounded-full bg-black/55 text-white transition hover:bg-black/75",
-            !current && "sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 sm:data-[state=open]:opacity-100",
+            "absolute top-1.5 right-1.5 flex size-7 items-center justify-center rounded-full bg-black/55 text-white transition-colors hover:bg-black/75",
+            "sm:opacity-0 sm:pointer-coarse:opacity-100 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 sm:data-[state=open]:opacity-100",
           )}>
           {current ? <ImageIcon className="size-3.5" /> : <Ellipsis className="size-4" />}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-44 rounded-xl border-stone-200 p-1.5">
+      <PopoverContent align="end" className="w-44 rounded-xl border-border p-1.5">
         <button type="button" onClick={() => {
           setOpen(false);
           void onCardChange(conversationId, { cover: current ? "" : imageKey });
-        }} className="flex h-9 w-full items-center gap-2 rounded-lg px-2 text-sm hover:bg-stone-100">
+        }} className="flex h-9 w-full items-center gap-2 rounded-lg px-2 text-sm hover:bg-surface-sunken">
           <ImageIcon className="size-4" />{current ? "恢复默认封面" : "设为会话封面"}
         </button>
       </PopoverContent>
@@ -65,6 +66,8 @@ function CoverMenu({ conversationId, imageKey, cover, onCardChange }: CoverActio
 }
 
 type ImageResultsProps = CoverActions & {
+  onUpload: () => void;
+  onCompose: () => void;
   turns: ImageTurn[];
   initialTurnId?: string;
   keepFromTurnId?: string;
@@ -73,6 +76,7 @@ type ImageResultsProps = CoverActions & {
   onContinueEdit: (conversationId: string, image: StoredImage | StoredReferenceImage) => void;
   onAnnotateImage: (conversationId: string, image: StoredImage, source: string) => void;
   onDeletePrompt: (conversationId: string, turnId: string) => void;
+  onDeleteImage: (conversationId: string, turnId: string, imageId: string) => void;
   onReuseTurnConfig: (conversationId: string, turnId: string) => void | Promise<void>;
   onRegenerateTurn: (conversationId: string, turnId: string) => void | Promise<void>;
   onRetryImage: (conversationId: string, turnId: string, imageId: string) => void | Promise<void>;
@@ -218,7 +222,7 @@ const LoadingElapsedTimer = memo(function LoadingElapsedTimer({
     elapsedUpdatedAt != null
       ? Math.max(elapsedSecs, elapsedSecs + (now - elapsedUpdatedAt) / 1000)
       : elapsedSecs;
-  return <div className="px-3 py-2.5 text-[10px] text-stone-400 sm:text-[11px]">{formatElapsed(seconds)}</div>;
+  return <div className="px-3 py-2.5 text-xs text-subtle-foreground sm:text-xs">{formatElapsed(seconds)}</div>;
 });
 
 type ImageTurnCardProps = CoverActions & {
@@ -230,6 +234,7 @@ type ImageTurnCardProps = CoverActions & {
   onContinueEdit: (conversationId: string, image: StoredImage | StoredReferenceImage) => void;
   onAnnotateImage: (conversationId: string, image: StoredImage, source: string) => void;
   onDeletePrompt: (conversationId: string, turnId: string) => void;
+  onDeleteImage: ImageResultsProps["onDeleteImage"];
   onReuseTurnConfig: (conversationId: string, turnId: string) => void | Promise<void>;
   onRegenerateTurn: (conversationId: string, turnId: string) => void | Promise<void>;
   onRetryImage: (conversationId: string, turnId: string, imageId: string) => void | Promise<void>;
@@ -238,6 +243,29 @@ type ImageTurnCardProps = CoverActions & {
   onUpdateImageDimensions: (id: string, width: number, height: number) => void;
   formatConversationTime: (value: string) => string;
 };
+
+function TurnPrompt({ text }: { text: string }) {
+  const ref = useRef<HTMLParagraphElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [clipped, setClipped] = useState(false);
+  useEffect(() => {
+    const node = ref.current;
+    if (!node || expanded) return;
+    const observer = new ResizeObserver(() => setClipped(node.scrollHeight > node.clientHeight + 1));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [text, expanded]);
+  return (
+    <div className="flex min-w-0 items-start gap-2">
+      <p ref={ref} className={cn("min-w-0 max-w-[72ch] flex-1 whitespace-pre-wrap text-[14px] leading-6 text-foreground/90 [overflow-wrap:anywhere]", !expanded && "line-clamp-2 sm:line-clamp-3")}>{text}</p>
+      {clipped && <button className="py-1 text-xs text-muted-foreground" onClick={() => setExpanded(!expanded)}>{expanded ? "收起" : "展开"}</button>}
+      <button title="复制提示词" className="rounded-full p-1.5 text-muted-foreground hover:bg-accent" onClick={async () => {
+        try { await navigator.clipboard.writeText(text); toast.success("提示词已复制"); }
+        catch { toast.error("复制失败，请手动复制"); }
+      }}><Copy className="size-4" /></button>
+    </div>
+  );
+}
 
 const ImageTurnCard = memo(function ImageTurnCard({
   conversationId,
@@ -250,6 +278,7 @@ const ImageTurnCard = memo(function ImageTurnCard({
   onCardChange,
   onAnnotateImage,
   onDeletePrompt,
+  onDeleteImage,
   onReuseTurnConfig,
   onRegenerateTurn,
   onRetryImage,
@@ -265,38 +294,74 @@ const ImageTurnCard = memo(function ImageTurnCard({
 
   return (
     <div
-      className="flex flex-col gap-3 sm:gap-4"
+      className="flex scroll-mt-12 flex-col gap-3"
       data-turn-id={turn.id}
       style={{ contentVisibility: "auto", containIntrinsicSize: "auto 380px" }}
     >
-      {!turn.promptDeleted ? (
-        <div className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-stone-400">
-            <span className="font-medium text-stone-500">第 {turnIndex + 1} 轮</span>
-            <span>{turn.mode === "edit" ? "编辑图" : "文生图"}</span>
-            <span className={cn(turn.status === "queued" && "font-medium text-amber-600")}>
-              {getTurnStatusLabel(turn.status)}
-            </span>
-            <span>{formatConversationTime(turn.createdAt)}</span>
-          </div>
-          <div className="whitespace-pre-line break-words text-left text-[14px] leading-6 text-stone-900 sm:text-[15px] sm:leading-7">{turn.prompt}</div>
-        </div>
-      ) : null}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground tabular-nums">
+        <span className="font-mono font-semibold text-foreground">#{turnIndex + 1}</span>
+        <span>{turn.mode === "edit" ? "编辑图" : "文生图"}</span>
+        {turn.status !== "success" && (
+          <span className={cn("flex items-center gap-1", isTurnInProgress ? "text-status-warning-fg" : "text-status-danger-fg")}>
+            <span className="size-1.5 rounded-full bg-current" />{getTurnStatusLabel(turn.status)}
+          </span>
+        )}
+        <time>{formatConversationTime(turn.createdAt)}</time>
+        <span className="hidden font-mono lg:inline">{turn.model} · {turn.count} 张</span>
+        {!turn.resultsDeleted && (
+              <span className="ml-auto flex items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => void onReuseTurnConfig(conversationId, turn.id)}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-sunken hover:text-foreground"
+                  title="复用配置"
+                  aria-label="复用配置"
+                >
+                  <Sparkles className="size-3" />
+                  <span className="hidden sm:inline">复用配置</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void onRegenerateTurn(conversationId, turn.id)}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-sunken hover:text-foreground"
+                  title="重新生成"
+                  aria-label="重新生成"
+                >
+                  <RotateCcw className="size-3" />
+                  <span className="hidden sm:inline">重新生成</span>
+                </button>
+                {/* 生成中的轮次先不给删除入口，等出结果再操作 */}
+                {!isTurnInProgress ? (
+                  <button
+                    type="button"
+                    onClick={() => onDeletePrompt(conversationId, turn.id)}
+                    className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-medium text-subtle-foreground transition-colors hover:bg-status-danger-fg/10 hover:text-status-danger-fg"
+                    aria-label="删除"
+                    title="删除"
+                  >
+                    <Trash2 className="size-3" />
+                    <span className="hidden sm:inline">删除</span>
+                  </button>
+                ) : null}
+              </span>
+        )}
+      </div>
+      {!turn.promptDeleted && <TurnPrompt text={turn.prompt} />}
 
       {!turn.resultsDeleted ? (
         <div className="flex justify-start">
-          <div className="w-full p-1">
+          <div className="min-w-0 w-full">
             {turn.referenceImages.length > 0 ? (
-              <div className="mb-5 flex flex-col items-start">
-                <div className="mb-3 text-[11px] font-medium uppercase tracking-wide text-stone-400">本轮参考图</div>
+              <div className="mb-2 flex flex-col items-start">
+                <div className="mb-1 text-xs font-medium text-subtle-foreground">本轮参考图</div>
                 <div className="flex flex-wrap justify-start gap-3">
                   {turn.referenceImages.map((image, index) => (
                     <div data-image-key={`reference:${index}`} key={`${turn.id}-${image.name}-${index}`} className="flex flex-col items-start gap-2">
-                      <div className="group relative size-24">
+                      <div className="group relative size-16">
                         <button
                           type="button"
                           onClick={() => onOpenLightbox({ turnId: turn.id, kind: "references", images: referenceLightboxImages, index })}
-                          className="group relative h-24 w-24 overflow-hidden rounded-xl bg-stone-100/60 text-left ring-1 ring-stone-200/70 transition hover:ring-stone-300"
+                          className="group relative h-16 w-16 overflow-hidden rounded-xl bg-surface-sunken text-left ring-1 ring-border transition-colors hover:ring-border-strong"
                           aria-label={`预览参考图 ${image.name || index + 1}`}
                         >
                           <ReferenceThumb
@@ -310,7 +375,7 @@ const ImageTurnCard = memo(function ImageTurnCard({
                       <Button
                         variant="ghost"
                         size="sm"
-                        className="rounded-full text-[11px] text-stone-500 hover:bg-stone-100 hover:text-stone-900"
+                        className="rounded-full text-xs text-muted-foreground hover:bg-surface-sunken hover:text-foreground"
                         onClick={() => onContinueEdit(conversationId, image)}
                       >
                         <Sparkles className="size-3" />
@@ -323,7 +388,7 @@ const ImageTurnCard = memo(function ImageTurnCard({
                       <button
                         type="button"
                         onClick={() => onOpenLightbox({ turnId: turn.id, kind: "references", images: referenceLightboxImages, index: turn.referenceImages.length + index })}
-                        className="group relative h-24 w-24 overflow-hidden rounded-xl bg-stone-200/70 bg-[length:12px_12px] bg-[linear-gradient(45deg,#d6d3d1_25%,transparent_25%,transparent_75%,#d6d3d1_75%),linear-gradient(45deg,#d6d3d1_25%,transparent_25%,transparent_75%,#d6d3d1_75%)] bg-[position:0_0,6px_6px] text-left ring-1 ring-stone-200 transition hover:ring-stone-300"
+                        className="group relative h-16 w-16 overflow-hidden rounded-xl bg-accent bg-[length:12px_12px] bg-[linear-gradient(45deg,var(--border-strong)_25%,transparent_25%,transparent_75%,var(--border-strong)_75%),linear-gradient(45deg,var(--border-strong)_25%,transparent_25%,transparent_75%,var(--border-strong)_75%)] bg-[position:0_0,6px_6px] text-left ring-1 ring-border transition-colors hover:ring-border-strong"
                         aria-label={`预览标注遮罩 ${index + 1}`}
                       >
                         <img
@@ -334,20 +399,25 @@ const ImageTurnCard = memo(function ImageTurnCard({
                           className="absolute inset-0 h-full w-full object-contain"
                         />
                       </button>
-                      <span className="text-[11px] text-stone-500">标注遮罩 · 透明处重绘</span>
+                      <span className="text-xs text-muted-foreground">标注遮罩 · 透明处重绘</span>
                     </div>
                   ))}
                 </div>
               </div>
             ) : null}
 
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-2 sm:gap-5 xl:grid-cols-3">
+            <div className={cn("grid items-start gap-4 sm:gap-5",
+              turn.images.length === 1 ? "max-w-[380px] grid-cols-1" :
+              turn.images.length === 2 ? "grid-cols-2" :
+              turn.images.length === 3 ? "grid-cols-2 sm:grid-cols-3" :
+              "grid-cols-2 md:grid-cols-3 xl:grid-cols-4"
+            )}>
               {turn.images.map((image, index) => {
                 const imageSrc = image.status === "success" ? getStoredImageSrc(image) : "";
                 if (image.status === "success" && imageSrc) {
                   const currentIndex = successfulTurnImages.findIndex((item) => item.id === image.id);
                   const sizeLabel = image.b64_json ? formatBase64ImageSize(image.b64_json) : "";
-                  const dimensions = imageDimensions.get(image.id);
+                  const dimensions = imageDimensions.get(image.id) || turn.size;
                   const imageMeta = [sizeLabel, dimensions].filter(Boolean).join(" · ");
                   const imageUrl = image.url || "";
                   const favorited = imageUrl ? Boolean(favoriteUrls[imageUrl]) : false;
@@ -356,11 +426,11 @@ const ImageTurnCard = memo(function ImageTurnCard({
                     <div
                       key={image.id}
                       data-image-key={`result:${image.id}`}
-                      className="group relative overflow-hidden rounded-2xl bg-white ring-1 ring-stone-200/70 transition hover:ring-stone-300/90 hover:shadow-[0_10px_40px_-24px_rgba(15,23,42,0.35)]"
+                      className="group relative min-w-0 overflow-hidden rounded-[20px] bg-surface-sunken shadow-[var(--card-shadow)]"
                     >
                       <LazyImage
                         src={imageSrc}
-                        alt={`Generated result ${index + 1}`}
+                        alt={`生成结果 ${index + 1}`}
                         aspectRatio={aspectRatio}
                         className="block w-full cursor-zoom-in overflow-hidden"
                         onLoad={(event) => {
@@ -374,34 +444,30 @@ const ImageTurnCard = memo(function ImageTurnCard({
                       />
                       <CoverMenu conversationId={conversationId} imageKey={`result:${image.id}:${turn.id}`}
                         cover={cover} onCardChange={onCardChange} />
-                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t border-stone-100 px-3 py-2.5 text-[10px] sm:text-[11px]">
-                        <div data-slot="image-result-meta" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-stone-400">
-                          <span className="font-medium text-stone-500">结果 {index + 1}</span>
+                      {favorited && <Star className="pointer-events-none absolute top-2 left-2 hidden size-7 rounded-full bg-black/45 fill-status-warning-dot p-1.5 text-status-warning-dot backdrop-blur-md group-focus-within:opacity-0 group-hover:opacity-0 sm:block" />}
+                      <div className="text-xs text-white tabular-nums transition-opacity sm:opacity-0 sm:pointer-coarse:opacity-100 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100">
+                        <div data-slot="image-result-meta" className="pointer-events-none absolute top-1.5 left-1.5 flex max-w-[calc(100%-3rem)] flex-wrap gap-x-2 rounded-2xl bg-black/45 px-2 py-1 backdrop-blur-md empty:hidden">
                           {image.durationMs != null ? <span className="whitespace-nowrap">{formatDuration(image.durationMs)}</span> : null}
                           {imageMeta ? <span className="whitespace-nowrap">{imageMeta}</span> : null}
                         </div>
-                        <div data-slot="image-result-actions" className="flex items-center gap-0.5">
+                        <div data-slot="image-result-actions" className="flex items-center justify-evenly bg-black/55 backdrop-blur-md sm:absolute sm:inset-x-2 sm:bottom-2 sm:rounded-full sm:p-0.5">
                           {imageUrl ? (
                             <Button
                               variant="ghost"
                               size="sm"
-                              className={cn(
-                                "h-7 w-7 rounded-lg px-0 text-[11px] hover:bg-stone-100 sm:w-fit sm:px-2",
-                                favorited ? "bg-amber-50 text-amber-600 hover:bg-amber-100" : "text-stone-500 hover:text-stone-900",
-                              )}
+                            className="size-8 shrink rounded-full p-0 has-[>svg]:px-0 text-white hover:bg-white/20 hover:text-white"
                               onClick={() => void onToggleFavorite(imageUrl)}
                               title={favorited ? "取消收藏" : "收藏"}
                               aria-label={favorited ? "取消收藏" : "收藏"}
                               aria-pressed={favorited}
                             >
-                              <Star className={cn("size-3", favorited && "fill-amber-500 text-amber-500")} />
-                              <span className="hidden sm:inline">{favorited ? "已收藏" : "收藏"}</span>
+                              <Star className={cn("size-3", favorited && "fill-status-warning-dot text-status-warning-dot")} />
                             </Button>
                           ) : null}
                           <Button
                             variant="ghost"
                             size="sm"
-                            className="h-7 w-7 rounded-lg px-0 text-[11px] text-stone-500 hover:bg-stone-100 hover:text-stone-900 sm:w-fit sm:px-2"
+                            className="size-8 shrink rounded-full p-0 has-[>svg]:px-0 text-white hover:bg-white/20 hover:text-white"
                             onClick={() => onAnnotateImage(
                               conversationId,
                               image,
@@ -411,29 +477,36 @@ const ImageTurnCard = memo(function ImageTurnCard({
                             aria-label="编辑"
                           >
                             <Brush className="size-3" />
-                            <span className="hidden sm:inline">编辑</span>
                           </Button>
                           <Button
                             variant="ghost"
                             size="sm"
-                            className="h-7 w-7 rounded-lg px-0 text-[11px] text-stone-500 hover:bg-stone-100 hover:text-stone-900 sm:w-fit sm:px-2"
+                            className="size-8 shrink rounded-full p-0 has-[>svg]:px-0 text-white hover:bg-white/20 hover:text-white"
                             onClick={() => onContinueEdit(conversationId, image)}
                             title="引用"
                             aria-label="引用"
                           >
                             <Sparkles className="size-3" />
-                            <span className="hidden sm:inline">引用</span>
                           </Button>
                           <Button
                             variant="ghost"
                             size="sm"
-                            className="h-7 w-7 rounded-lg px-0 text-[11px] text-stone-500 hover:bg-stone-100 hover:text-stone-900 sm:w-fit sm:px-2"
+                            className="size-8 shrink rounded-full p-0 has-[>svg]:px-0 text-white hover:bg-white/20 hover:text-white"
                             onClick={() => void downloadStoredImage(image, index)}
                             title="下载"
                             aria-label="下载"
                           >
                             <Download className="size-3" />
-                            <span className="hidden sm:inline">下载</span>
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="size-8 shrink rounded-full p-0 text-white hover:bg-destructive-bg-hover hover:text-white"
+                            onClick={() => onDeleteImage(conversationId, turn.id, image.id)}
+                            title="从会话删除图片"
+                            aria-label="从会话删除图片"
+                          >
+                            <Trash2 className="size-3" />
                           </Button>
                         </div>
                       </div>
@@ -444,22 +517,22 @@ const ImageTurnCard = memo(function ImageTurnCard({
                 if (image.status === "error") {
                   const isRemoved = Boolean(image.removed);
                   return (
-                    <div key={image.id} className="overflow-hidden rounded-2xl bg-white ring-1 ring-stone-200/70">
+                    <div key={image.id} className="overflow-hidden rounded-[20px] bg-surface shadow-[var(--card-shadow)]">
                       <div
                         className={cn(
-                          "overflow-hidden border-b",
-                          isRemoved ? "border-stone-100 bg-stone-50" : "border-rose-100 bg-rose-50",
+                        "min-h-36 overflow-auto border-b",
+                          isRemoved ? "border-border bg-surface-sunken" : "border-status-danger-fg/30 bg-status-danger-fg/10",
                         )}
                         style={{ aspectRatio }}
                       >
                         <div
                           className={cn(
-                            "flex h-full min-h-16 flex-col items-center justify-center gap-1.5 px-2 py-2 text-center text-[11px] leading-4 sm:gap-3 sm:px-6 sm:py-8 sm:text-sm sm:leading-6",
-                            isRemoved ? "text-stone-500" : "text-rose-600",
+                          "flex min-h-full flex-col items-center justify-center gap-2 p-2 text-center text-xs leading-5 [overflow-wrap:anywhere]",
+                            isRemoved ? "text-muted-foreground" : "text-status-danger-fg",
                           )}
                         >
                           <p className="font-medium">图片 {index + 1}/{turn.images.length}</p>
-                          <span className="line-clamp-2 sm:line-clamp-none" title={image.error}>
+                          <span className="max-h-20 overflow-auto" title={image.error}>
                             {image.errorCode === "timeout" || (!image.errorCode && image.error?.includes("超时"))
                               ? "生成超时，重新生成可能再次消耗额度"
                               : image.error || "生成失败"}
@@ -469,10 +542,10 @@ const ImageTurnCard = memo(function ImageTurnCard({
                               type="button"
                               onClick={() => void onRetryImage(conversationId, turn.id, image.id)}
                               className={cn(
-                                "rounded-full px-2 py-1 text-[10px] font-medium shadow-sm transition sm:px-3 sm:text-xs",
+                                "rounded-full px-2 py-1 text-xs font-medium shadow-none transition-colors sm:px-3 sm:text-xs",
                                 isRemoved
-                                  ? "bg-white text-stone-600 hover:bg-stone-100"
-                                  : "bg-white text-rose-600 hover:bg-rose-100",
+                                  ? "bg-surface text-muted-foreground hover:bg-surface-sunken"
+                                  : "bg-surface text-status-danger-fg hover:bg-status-danger-fg/15",
                               )}
                             >
                               {isRemoved ? "再次生成" : "重新生成这一张"}
@@ -480,9 +553,9 @@ const ImageTurnCard = memo(function ImageTurnCard({
                           </div>
                         </div>
                       </div>
-                      <div className="flex items-center justify-between gap-2 px-3 py-2.5 text-[10px] sm:text-[11px]">
-                        <div className="min-w-0 flex items-center gap-2 text-stone-400">
-                          <span className="font-medium text-stone-500">结果 {index + 1}</span>
+                      <div className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs sm:text-xs">
+                        <div className="min-w-0 flex items-center gap-2 text-subtle-foreground">
+                          <span className="font-medium text-muted-foreground">结果 {index + 1}</span>
                           {image.durationMs != null ? <span>{formatDuration(image.durationMs)}</span> : null}
                         </div>
                       </div>
@@ -494,23 +567,23 @@ const ImageTurnCard = memo(function ImageTurnCard({
                 const imageStatusLabel = imageTaskStatus === "queued" ? "排队中" : getProgressLabel(image.progress);
                 const showElapsed = imageTaskStatus === "running" && image.elapsedSecs != null;
                 return (
-                  <div key={image.id} className="overflow-hidden rounded-2xl bg-white ring-1 ring-stone-200/70">
+                  <div key={image.id} className="overflow-hidden rounded-[20px] bg-surface shadow-[var(--card-shadow)]">
                     <div
-                      className="relative overflow-hidden border-b border-stone-100 bg-stone-50"
+                      className="relative overflow-hidden border-b border-border bg-surface-sunken"
                       style={{ aspectRatio }}
                     >
-                      <div className="flex h-full flex-col items-center justify-center gap-1.5 px-2 py-3 text-center text-stone-500 sm:gap-3 sm:px-6 sm:py-8">
-                        <div className="rounded-full bg-white p-2 shadow-sm sm:p-3">
+                      <div className="flex h-full flex-col items-center justify-center gap-1.5 px-2 py-3 text-center text-muted-foreground sm:gap-3 sm:px-6 sm:py-8">
+                        <div className="rounded-full bg-surface p-2 shadow-none sm:p-3">
                           {imageTaskStatus === "queued" ? (
                             <Clock3 className="size-4 sm:size-5" />
                           ) : (
                             <LoaderCircle className="size-4 animate-spin sm:size-5" />
                           )}
                         </div>
-                        <p className="text-[11px] font-medium leading-4 sm:text-sm">
+                        <p className="text-xs font-medium leading-4 sm:text-sm">
                           图片 {index + 1}/{turn.images.length}
                         </p>
-                        <p className="text-[10px] leading-4 text-stone-400 sm:text-xs">
+                        <p className="text-xs leading-4 text-subtle-foreground sm:text-xs">
                           {imageStatusLabel}
                         </p>
                       </div>
@@ -526,61 +599,15 @@ const ImageTurnCard = memo(function ImageTurnCard({
               })}
             </div>
 
-            <div className="mt-4 flex flex-wrap items-center gap-1.5 text-[11px] text-stone-500 sm:gap-2 sm:text-xs">
-              <span className="rounded-full bg-stone-100/80 px-3 py-1">{turn.count} 张</span>
-              <span className="rounded-full bg-stone-100/80 px-3 py-1">{turn.model}</span>
-              <span
-                className={cn(
-                  "rounded-full px-3 py-1",
-                  turn.status === "queued" ? "bg-amber-50 text-amber-700" : "bg-stone-100/80",
-                )}
-              >
-                {getTurnStatusLabel(turn.status)}
-              </span>
-              <span className="ml-auto flex items-center gap-0.5">
-                <button
-                  type="button"
-                  onClick={() => void onReuseTurnConfig(conversationId, turn.id)}
-                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-stone-500 transition hover:bg-stone-100 hover:text-stone-900"
-                  title="复用配置"
-                  aria-label="复用配置"
-                >
-                  <Sparkles className="size-3" />
-                  <span className="hidden sm:inline">复用配置</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void onRegenerateTurn(conversationId, turn.id)}
-                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-stone-500 transition hover:bg-stone-100 hover:text-stone-900"
-                  title="全部重新生成"
-                  aria-label="全部重新生成"
-                >
-                  <RotateCcw className="size-3" />
-                  <span className="hidden sm:inline">全部重新生成</span>
-                </button>
-                {/* 生成中的轮次先不给删除入口，等出结果再操作 */}
-                {!isTurnInProgress ? (
-                  <button
-                    type="button"
-                    onClick={() => onDeletePrompt(conversationId, turn.id)}
-                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-stone-400 transition hover:bg-rose-50 hover:text-rose-500"
-                    aria-label="删除本轮"
-                    title="删除本轮"
-                  >
-                    <Trash2 className="size-3" />
-                    <span className="hidden sm:inline">删除本轮</span>
-                  </button>
-                ) : null}
-              </span>
-            </div>
+            <div className="mt-2 font-mono text-xs text-muted-foreground lg:hidden">{turn.model} · {turn.count} 张</div>
 
             {turn.status === "error" && turn.error ? (
-              <div className="mt-4 flex items-center justify-between border-l-2 border-amber-300 bg-amber-50/70 px-4 py-3 text-sm leading-6 text-amber-700">
+              <div className="mt-4 flex items-center justify-between rounded-2xl bg-status-warning-fg/10 px-4 py-3 text-sm leading-6 text-status-warning-fg">
                 <span>{turn.error}</span>
                 <button
                   type="button"
                   onClick={() => void onDismissErrors(conversationId, turn.id)}
-                  className="ml-3 inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-2.5 py-1 text-[11px] font-medium text-amber-700 transition hover:bg-amber-200 hover:text-amber-900"
+                  className="ml-3 inline-flex shrink-0 items-center gap-1 rounded-full bg-status-warning-fg/15 px-2.5 py-1 text-xs font-medium text-status-warning-fg transition-colors hover:bg-status-warning-fg/25 hover:text-status-warning-fg"
                 >
                   <EyeOff className="size-3" />
                   忽略错误
@@ -595,6 +622,7 @@ const ImageTurnCard = memo(function ImageTurnCard({
 });
 
 export const ImageResults = memo(function ImageResults({
+  onUpload, onCompose,
   selectedConversation,
   turns,
   initialTurnId,
@@ -605,6 +633,7 @@ export const ImageResults = memo(function ImageResults({
   onCardChange,
   onAnnotateImage,
   onDeletePrompt,
+  onDeleteImage,
   onReuseTurnConfig,
   onRegenerateTurn,
   onRetryImage,
@@ -622,6 +651,27 @@ export const ImageResults = memo(function ImageResults({
     [selectedConversation?.turns],
   );
 
+  const batchStarts = useMemo(() => {
+    const all = selectedConversation?.turns ?? [];
+    // 批次标识属于图片。单张重试可能产生多个标识，混合轮次不猜测归属。
+    const ids = all.map((turn) => {
+      if (turn.resultsDeleted) return;
+      const images = turn.images.filter((image) => !image.removed);
+      const id = images[0]?.batchId;
+      return id && images.every((image) => image.batchId === id) ? id : undefined;
+    });
+    const starts = new Map<string, number>();
+    for (let i = 0; i < all.length;) {
+      const { id } = all[i];
+      const batchId = ids[i];
+      let end = i + 1;
+      while (batchId && end < all.length && ids[end] === batchId) end++;
+      if (end - i >= 2) starts.set(id, end - i);
+      i = end;
+    }
+    return starts;
+  }, [selectedConversation?.turns]);
+
   const updateImageDimensions = useCallback((id: string, width: number, height: number) => {
     const dimensions = formatImageDimensions(width, height);
     // 使用模块级缓存，不触发 React 重渲染，消除级联重渲染
@@ -630,33 +680,21 @@ export const ImageResults = memo(function ImageResults({
     }
   }, []);
 
-  if (!selectedConversation) {
+  if (!selectedConversation?.turns.length) {
     return (
-      <div className="flex h-full min-h-[260px] items-center justify-center text-center sm:min-h-[420px]">
-        <div className="w-full max-w-4xl">
-          <h1
-            className="text-2xl font-semibold tracking-tight text-stone-950 sm:text-3xl md:text-5xl"
-            style={{
-              fontFamily: '"Palatino Linotype","Book Antiqua","URW Palladio L","Times New Roman",serif',
-            }}
-          >
-            Turn ideas into images
-          </h1>
-          <p
-            className="mx-auto mt-3 max-w-[280px] text-sm italic tracking-[0.01em] text-stone-500 sm:mt-4 sm:max-w-none sm:text-[15px]"
-            style={{
-              fontFamily: '"Palatino Linotype","Book Antiqua","URW Palladio L","Times New Roman",serif',
-            }}
-          >
-            在同一窗口里保留本地历史与任务状态，并从已有结果图继续发起新的无状态编辑。
-          </p>
+      <div className="flex min-h-full flex-col items-center justify-center gap-3 px-4 py-6 text-center">
+        <h2 className="apple-title text-[28px] font-semibold sm:text-[34px]">开始创作新画面</h2>
+        <p className="text-sm text-muted-foreground">描述你想象的画面，或从一张参考图开始。</p>
+        <div className="mt-3 flex gap-2">
+          <Button variant="outline" onClick={onUpload}>上传参考图</Button>
+          <Button onClick={onCompose}>输入提示词</Button>
         </div>
       </div>
     );
   }
 
   if (turns.length === 0) {
-    return <p className="py-12 text-center text-sm text-stone-400">当前筛选下没有图片</p>;
+    return <p className="py-12 text-center text-sm text-subtle-foreground">当前筛选下没有图片</p>;
   }
   // 浏览历史时保留已展开的首轮，避免尾部追加任务把顶部的轮次挤出渲染范围。
   const keepIndex = keepFromTurnId ? turns.findIndex((turn) => turn.id === keepFromTurnId) : -1;
@@ -665,14 +703,14 @@ export const ImageResults = memo(function ImageResults({
   const visibleTurns = turns.slice(hiddenTurnCount);
 
   return (
-    <div className="mx-auto flex w-full max-w-[980px] flex-col gap-6 sm:gap-10">
+    <div className="mx-auto w-full max-w-[1160px] space-y-10 px-4 pt-4 pb-10 sm:px-6 lg:px-10">
       {hiddenTurnCount > 0 ? (
         <div className="flex justify-center pt-1">
           <Button
             type="button"
             variant="outline"
             size="sm"
-            className="rounded-full border-stone-200 bg-white px-4 text-xs text-stone-600 shadow-none hover:bg-stone-50"
+            className="rounded-full border-border bg-surface px-4 text-xs text-muted-foreground shadow-none hover:bg-surface-sunken"
             onClick={() => setVisibleTurnCount(visibleTurns.length + LOAD_MORE_TURNS_STEP)}
           >
             加载更早的 {Math.min(LOAD_MORE_TURNS_STEP, hiddenTurnCount)} 轮（还有 {hiddenTurnCount} 轮）
@@ -680,26 +718,33 @@ export const ImageResults = memo(function ImageResults({
         </div>
       ) : null}
       {visibleTurns.map((turn, offset) => (
-        <ImageTurnCard
-          key={turn.id}
-          conversationId={selectedConversation.id}
-          turn={turn}
-          turnIndex={originalIndices.get(turn.id) ?? offset}
-          favoriteUrls={favoriteUrls}
-          onOpenLightbox={onOpenLightbox}
-          onContinueEdit={onContinueEdit}
-          cover={cover}
-          onCardChange={onCardChange}
-          onAnnotateImage={onAnnotateImage}
-          onDeletePrompt={onDeletePrompt}
-          onReuseTurnConfig={onReuseTurnConfig}
-          onRegenerateTurn={onRegenerateTurn}
-          onRetryImage={onRetryImage}
-          onDismissErrors={onDismissErrors}
-          onToggleFavorite={onToggleFavorite}
-          onUpdateImageDimensions={updateImageDimensions}
-          formatConversationTime={formatConversationTime}
-        />
+        <Fragment key={turn.id}>
+          {batchStarts.has(turn.id) && (
+            <div className="flex items-center gap-3 text-xs text-muted-foreground tabular-nums before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">
+              {new Date(turn.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })} · 批量生成 {batchStarts.get(turn.id)} 轮
+            </div>
+          )}
+          <ImageTurnCard
+            conversationId={selectedConversation.id}
+            turn={turn}
+            turnIndex={originalIndices.get(turn.id) ?? offset}
+            favoriteUrls={favoriteUrls}
+            onOpenLightbox={onOpenLightbox}
+            onContinueEdit={onContinueEdit}
+            cover={cover}
+            onCardChange={onCardChange}
+            onAnnotateImage={onAnnotateImage}
+            onDeletePrompt={onDeletePrompt}
+            onDeleteImage={onDeleteImage}
+            onReuseTurnConfig={onReuseTurnConfig}
+            onRegenerateTurn={onRegenerateTurn}
+            onRetryImage={onRetryImage}
+            onDismissErrors={onDismissErrors}
+            onToggleFavorite={onToggleFavorite}
+            onUpdateImageDimensions={updateImageDimensions}
+            formatConversationTime={formatConversationTime}
+          />
+        </Fragment>
       ))}
     </div>
   );
@@ -781,7 +826,7 @@ const ReferenceThumb = memo(function ReferenceThumb({ src, alt }: { src: string;
       alt={alt}
       loading="lazy"
       decoding="async"
-      className="absolute inset-0 h-full w-full object-cover transition duration-200 group-hover:scale-[1.02]"
+      className="absolute inset-0 h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.015]"
       onError={() => {
         if (displaySrc !== src) setDisplaySrc(src);
       }}
@@ -831,18 +876,18 @@ const LazyImage = memo(function LazyImage({ src, alt, aspectRatio, className, on
   if (!src || isBroken) {
     return (
       <div ref={imgRef} className="relative w-full" style={{ aspectRatio }}>
-        <div className={cn("flex h-full w-full flex-col items-center justify-center gap-1.5 bg-stone-100 text-stone-400", className)}>
+        <div className={cn("flex h-full w-full flex-col items-center justify-center gap-1.5 bg-surface-sunken text-subtle-foreground", className)}>
           <ImageOff className="size-5" />
-          <span className="text-[11px]">图片已失效</span>
+          <span className="text-xs">图片已失效</span>
         </div>
       </div>
     );
   }
 
   return (
-    <div ref={imgRef} className="relative w-full bg-stone-100" style={!isLoaded ? { aspectRatio } : undefined}>
+    <div ref={imgRef} className="relative w-full bg-surface-sunken" style={!isLoaded ? { aspectRatio } : undefined}>
       {!isLoaded ? (
-        <div className="pointer-events-none absolute inset-0 animate-pulse bg-stone-100" />
+        <div className="pointer-events-none absolute inset-0 animate-pulse bg-surface-sunken" />
       ) : null}
       {isVisible && displaySrc ? (
         <button
@@ -856,7 +901,7 @@ const LazyImage = memo(function LazyImage({ src, alt, aspectRatio, className, on
             loading="lazy"
             decoding="async"
             className={cn(
-              "block w-full transition duration-200 group-hover:brightness-90",
+              "block w-full transition-transform duration-300 group-hover:scale-[1.015]",
               isLoaded ? "h-auto object-contain opacity-100" : "h-full object-cover opacity-0",
             )}
             onLoad={(event) => {

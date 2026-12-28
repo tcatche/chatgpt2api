@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { LoaderCircle, Square, Star } from "lucide-react";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ChevronDown, LoaderCircle, Square, Star } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import type { ImageConversation } from "@/store/image-conversations";
@@ -24,6 +25,7 @@ export function ConversationActivity({ conversation, favorites, filter, onChange
     const batch = batches.get(id)!;
     return batch.queued + batch.running > 0;
   }), [batches]);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [recent, setRecent] = useState<string[]>([]);
   useEffect(() => {
     if (active.length) {
@@ -48,8 +50,8 @@ export function ConversationActivity({ conversation, favorites, filter, onChange
   const percent = progress.total ? Math.floor(done * 100 / progress.total) : 0;
 
   return (
-    <div className="mx-auto w-full max-w-[980px] shrink-0 px-1 sm:px-0">
-      <div className="flex items-center gap-1 overflow-x-auto text-xs [scrollbar-width:none]" role="group" aria-label="筛选当前会话图片">
+    <div className="flex min-w-0 items-center gap-2 text-xs max-md:px-4 max-md:py-2 md:flex-wrap md:justify-end md:gap-3">
+      <div className="hide-scrollbar flex min-w-0 items-center overflow-x-auto rounded-full bg-surface-sunken p-1" role="group" aria-label="筛选当前会话图片">
         {filters.map(([key, label]) => {
           const activeFilter = key === filter || (key === "loading" && (filter === "queued" || filter === "running"));
           const value = activeFilter ? filter : key;
@@ -60,11 +62,11 @@ export function ConversationActivity({ conversation, favorites, filter, onChange
               aria-pressed={activeFilter}
               onClick={() => onChange(key)}
               className={cn(
-                "inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2 whitespace-nowrap transition sm:h-8 sm:px-3",
-                activeFilter ? "bg-stone-900 text-white dark:bg-white dark:text-stone-900" : "text-stone-500 hover:bg-stone-100 dark:text-stone-400 dark:hover:bg-white/10",
+                "inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 whitespace-nowrap transition-colors",
+                activeFilter ? "bg-surface text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
               )}
             >
-              {key === "favorite" ? <Star className="size-3 fill-amber-400 text-amber-400" /> : null}
+              {key === "favorite" ? <Star className="size-3 fill-status-warning-dot text-status-warning-dot" /> : null}
               {value === "queued" ? "排队" : value === "running" ? "生成中" : label}
               <span className="tabular-nums opacity-80">{counts[value]}</span>
             </button>
@@ -72,28 +74,34 @@ export function ConversationActivity({ conversation, favorites, filter, onChange
         })}
       </div>
       {progress.total > 0 ? (
-        <div className="mt-1.5 space-y-1 px-1 text-[11px] text-stone-500 tabular-nums dark:text-stone-400">
-          <div className="flex flex-wrap items-center gap-x-2 sm:gap-x-4">
-            <span className="mr-auto font-medium">
+        <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-muted-foreground tabular-nums">
+          <Popover open={menuOpen} onOpenChange={setMenuOpen}>
+            <PopoverTrigger className="relative flex items-center gap-1 rounded-full px-1.5 py-2 font-medium hover:text-foreground">
               {ids.length > 1 ? `${ids.length} 批` : "本批"} {done}/{progress.total} · {percent}%
-            </span>
-            <button type="button" onClick={() => onChange("success")}>成功 {progress.success}</button>
-            <button type="button" className={progress.error ? "text-rose-500" : ""} onClick={() => onChange("error")}>失败 {progress.error}</button>
-            <button type="button" onClick={() => onChange("running")}>生成中 {progress.running}</button>
-            <button type="button" onClick={() => onChange("queued")}>排队 {progress.queued}</button>
-            {progress.queued > 0 && (
-              <button type="button" disabled={stopping}
-                onClick={() => void onStopQueued(conversation.id)}
-                title="只停止当前会话的排队任务，生成中的任务会继续完成"
-                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2 font-medium text-rose-600 hover:bg-rose-100 disabled:opacity-60 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-300">
-                {stopping ? <LoaderCircle className="size-3 animate-spin" /> : <Square className="size-2.5 fill-current" />}
-                {stopping ? "停止中…" : "停止排队"}
-              </button>
-            )}
-          </div>
-          <div role="progressbar" aria-label="当前批次完成进度" aria-valuenow={percent} className="h-1 overflow-hidden rounded-full bg-stone-200 dark:bg-white/10">
-            <div className="h-full rounded-full bg-sky-500 transition-[width]" style={{ width: `${percent}%` }} />
-          </div>
+              <ChevronDown className="size-3" />
+              <span aria-hidden="true" className="absolute inset-x-1.5 bottom-0 h-0.5 overflow-hidden rounded-full bg-surface-sunken">
+                <span className="block h-full rounded-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
+              </span>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-44 p-1.5">
+              {([["success", "成功"], ["running", "生成中"], ["queued", "排队"], ["error", "失败"]] as const).map(([key, label]) => (
+                <button key={key} className="flex w-full justify-between rounded-xl px-3 py-2 text-sm tabular-nums hover:bg-surface-sunken"
+                  onClick={() => { setMenuOpen(false); onChange(key); }}>
+                  {label}<span>{progress[key]}</span>
+                </button>
+              ))}
+            </PopoverContent>
+          </Popover>
+          {progress.queued > 0 && (
+            <button type="button" disabled={stopping}
+              onClick={() => void onStopQueued(conversation.id)}
+              title="只停止当前会话的排队任务，生成中的任务会继续完成"
+              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-status-danger-fg/30 bg-status-danger-fg/10 px-2 font-medium text-status-danger-fg hover:bg-status-danger-fg/15 disabled:opacity-60">
+              {stopping ? <LoaderCircle className="size-3 animate-spin" /> : <Square className="size-2.5 fill-current" />}
+              {stopping ? "停止中…" : "停止排队"}
+            </button>
+          )}
+          <progress className="sr-only" aria-label="当前批次完成进度" value={percent} max={100} />
         </div>
       ) : null}
     </div>

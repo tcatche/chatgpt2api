@@ -1,5 +1,6 @@
 "use client";
 
+import { useBottomRegionMode } from "@/components/shell/bottom-region";
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, ImageOff, Route, Star, Trash2, X } from "lucide-react";
@@ -7,6 +8,11 @@ import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, ImageOff, 
 import { useCachedImageSource } from "@/hooks/use-cached-image-source";
 import { resolveCachedImage } from "@/lib/image-cache";
 import { cn } from "@/lib/utils";
+
+const photoGlass = "rounded-full border border-white/15 bg-neutral-900/65 text-white shadow-lg backdrop-blur-2xl backdrop-saturate-150";
+const photoLabel = cn(photoGlass, "inline-flex items-center px-3 py-1.5 text-xs font-medium tabular-nums");
+const photoControl = cn(photoGlass, "grid size-10 place-items-center transition-colors hover:bg-neutral-700/80");
+const photoAction = "grid size-10 place-items-center rounded-full transition-[background-color,scale] hover:bg-white/15 active:scale-[0.98] sm:size-11";
 
 type LightboxImage = {
   id: string;
@@ -119,13 +125,14 @@ export function ImageLightbox({
   onViewSource,
   onRequestDelete,
 }: ImageLightboxProps) {
+  const current = images[currentIndex];
+  useBottomRegionMode(open && Boolean(current) ? "immersive" : null);
   const gestureRef = useRef<TouchGesture | null>(null);
   const lastTapRef = useRef(0);
   const pendingTransformRef = useRef<ImageTransform | null>(null);
   const rafRef = useRef<number | null>(null);
   const [transform, setTransform] = useState<ImageTransform>({ scale: 1, x: 0, y: 0 });
   const [isGesturing, setIsGesturing] = useState(false);
-  const current = images[currentIndex];
   const currentImageSrc = useCachedImageSource(current?.src || "", open && Boolean(current));
   // 切换图片或重新打开时重置加载失败标记
   const [imageBroken, setImageBroken] = useState(false);
@@ -400,7 +407,7 @@ export function ImageLightbox({
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0" />
+        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-[#000000] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0" />
         <DialogPrimitive.Content
           className="fixed inset-0 z-50 flex items-center justify-center outline-none"
           onPointerDownOutside={(e) => e.preventDefault()}
@@ -409,14 +416,14 @@ export function ImageLightbox({
             图片预览
           </DialogPrimitive.Title>
 
-          <div className="absolute top-[calc(env(safe-area-inset-top)+1rem)] left-4 z-10 flex flex-wrap items-center gap-2 pr-4">
+          <div className="absolute top-[calc(env(safe-area-inset-top)+1rem)] right-16 left-4 z-10 flex flex-wrap items-center gap-2">
             {groupLabel ? (
-              <span className="hidden items-center rounded-full bg-black/50 px-3 py-1.5 text-xs font-medium text-white/90 sm:inline-flex">
+              <span className={cn(photoLabel, "hidden sm:inline-flex")}>
                 {groupLabel}
               </span>
             ) : null}
             {current.sizeLabel || current.dimensions || (loadedDimensions?.src === currentImageSrc && loadedDimensions.text) ? (
-              <span className="inline-flex items-center rounded-full bg-black/50 px-3 py-1.5 text-xs font-medium text-white/90">
+              <span className={photoLabel}>
                 {[
                   current.sizeLabel,
                   current.dimensions || (loadedDimensions?.src === currentImageSrc ? loadedDimensions.text : ""),
@@ -424,14 +431,14 @@ export function ImageLightbox({
               </span>
             ) : null}
             {images.length > 1 ? (
-              <span className="inline-flex items-center rounded-full bg-black/50 px-3 py-1.5 text-xs font-medium text-white/90">
+              <span className={photoLabel}>
                 {currentIndex + 1} / {images.length}
               </span>
             ) : null}
           </div>
 
           <div className="absolute top-[calc(env(safe-area-inset-top)+1rem)] right-4 z-20 flex items-center gap-2">
-            <DialogPrimitive.Close className="inline-flex size-9 items-center justify-center rounded-full bg-black/50 text-white/90 transition hover:bg-black/70">
+            <DialogPrimitive.Close className={photoControl}>
               <X className="size-4" />
               <span className="sr-only">关闭</span>
             </DialogPrimitive.Close>
@@ -441,7 +448,7 @@ export function ImageLightbox({
             <button
               type="button"
               onClick={goPrev}
-              className="absolute left-4 z-10 inline-flex size-10 items-center justify-center rounded-full bg-black/40 text-white/90 transition hover:bg-black/60"
+              className={cn(photoControl, "absolute left-4 z-10")}
               aria-label="上一张"
             >
               <ChevronLeft className="size-5" />
@@ -461,7 +468,7 @@ export function ImageLightbox({
                 src={currentImageSrc}
                 alt=""
                 className={cn(
-                  "max-h-[90vh] max-w-[90vw] rounded-lg object-contain will-change-transform",
+                  "max-h-[90vh] max-w-[90vw] object-contain will-change-transform",
                   isGesturing ? "" : "transition-transform duration-150 ease-out",
                   transform.scale > minScale ? "cursor-grab active:cursor-grabbing" : "cursor-zoom-in",
                 )}
@@ -496,7 +503,7 @@ export function ImageLightbox({
             <button
               type="button"
               onClick={goNext}
-              className="absolute right-4 z-10 inline-flex size-10 items-center justify-center rounded-full bg-black/40 text-white/90 transition hover:bg-black/60"
+              className={cn(photoControl, "absolute right-4 z-10")}
               aria-label="下一张"
             >
               <ChevronRight className="size-5" />
@@ -507,7 +514,7 @@ export function ImageLightbox({
             <button
               type="button"
               onClick={goPreviousGroup}
-              className="absolute bottom-[calc(env(safe-area-inset-bottom)+1.5rem)] left-4 z-10 inline-flex size-10 items-center justify-center rounded-full bg-black/40 text-white/90 transition hover:bg-black/60"
+              className={cn(photoControl, "absolute bottom-[calc(env(safe-area-inset-bottom)+1.5rem)] left-4 z-10")}
               aria-label="上一个生图任务"
               title="上一个生图任务"
             >
@@ -519,7 +526,7 @@ export function ImageLightbox({
             <button
               type="button"
               onClick={goNextGroup}
-              className="absolute bottom-[calc(env(safe-area-inset-bottom)+1.5rem)] right-4 z-10 inline-flex size-10 items-center justify-center rounded-full bg-black/40 text-white/90 transition hover:bg-black/60"
+              className={cn(photoControl, "absolute bottom-[calc(env(safe-area-inset-bottom)+1.5rem)] right-4 z-10")}
               aria-label="下一个生图任务"
               title="下一个生图任务"
             >
@@ -527,54 +534,54 @@ export function ImageLightbox({
             </button>
           )}
 
-          <div className="absolute bottom-[calc(env(safe-area-inset-bottom)+1rem)] left-1/2 z-20 flex -translate-x-1/2 items-center gap-2">
-              {onViewSource ? (
-                <button
-                  type="button"
-                  onClick={() => onViewSource(currentIndex)}
-                  className="inline-flex size-11 items-center justify-center rounded-full bg-black/60 text-white/90 shadow-lg transition hover:bg-black/75"
-                  aria-label="查看来源"
-                  title="查看来源"
-                >
-                  <Route className="size-5" />
-                </button>
-              ) : null}
-              {onToggleFavorite ? (
-                <button
-                  type="button"
-                  onClick={() => onToggleFavorite(currentIndex)}
-                  className={cn(
-                    "inline-flex size-11 items-center justify-center rounded-full bg-black/60 text-white/90 shadow-lg transition hover:bg-black/75",
-                    favorited && "bg-amber-500/90 hover:bg-amber-500",
-                  )}
-                  aria-label={favorited ? "取消收藏" : "收藏"}
-                  aria-pressed={favorited}
-                  title={favorited ? "取消收藏" : "收藏"}
-                >
-                  <Star className={cn("size-5", favorited && "fill-white text-white")} />
-                </button>
-              ) : null}
+          <div className={cn(photoGlass, "absolute bottom-[calc(env(safe-area-inset-bottom)+1rem)] left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 p-1 sm:gap-2")}>
+            {onViewSource ? (
               <button
                 type="button"
-                onClick={() => void handleDownload()}
-                className="inline-flex size-11 items-center justify-center rounded-full bg-black/60 text-white/90 shadow-lg transition hover:bg-black/75"
-                aria-label="下载图片"
-                title="下载图片"
+                onClick={() => onViewSource(currentIndex)}
+                className={photoAction}
+                aria-label="查看来源"
+                title="查看来源"
               >
-                <Download className="size-5" />
+                <Route className="size-5" />
               </button>
-              {onRequestDelete ? (
-                <button
-                  type="button"
-                  onClick={() => onRequestDelete(currentIndex)}
-                  className="inline-flex size-11 items-center justify-center rounded-full bg-black/60 text-white/90 shadow-lg transition hover:bg-rose-600"
-                  aria-label="删除图片"
-                  title="删除图片"
-                >
-                  <Trash2 className="size-5" />
-                </button>
-              ) : null}
-            </div>
+            ) : null}
+            {onToggleFavorite ? (
+              <button
+                type="button"
+                onClick={() => onToggleFavorite(currentIndex)}
+                className={cn(
+                  photoAction,
+                  favorited && "bg-white/15 text-status-warning-dot",
+                )}
+                aria-label={favorited ? "取消收藏" : "收藏"}
+                aria-pressed={favorited}
+                title={favorited ? "取消收藏" : "收藏"}
+              >
+                <Star className={cn("size-5", favorited && "fill-current")} />
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => void handleDownload()}
+              className={photoAction}
+              aria-label="下载图片"
+              title="下载图片"
+            >
+              <Download className="size-5" />
+            </button>
+            {onRequestDelete ? (
+              <button
+                type="button"
+                onClick={() => onRequestDelete(currentIndex)}
+                className={cn(photoAction, "hover:bg-destructive-bg-hover")}
+                aria-label="删除图片"
+                title="删除图片"
+              >
+                <Trash2 className="size-5" />
+              </button>
+            ) : null}
+          </div>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>

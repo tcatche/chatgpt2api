@@ -1,13 +1,19 @@
 "use client";
 
+import { useSyncExternalStore } from "react";
 import { format, parse } from "date-fns";
+import { zhCN } from "date-fns/locale";
 import { CalendarIcon } from "lucide-react";
 import type { DateRange } from "react-day-picker";
 
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
-import { Field } from "@/components/ui/field";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+
+function subscribeWidth(update: () => void) {
+  window.addEventListener("resize", update);
+  return () => window.removeEventListener("resize", update);
+}
 
 type DateRangeFilterProps = {
   startDate: string;
@@ -16,6 +22,7 @@ type DateRangeFilterProps = {
 };
 
 export function DateRangeFilter({ startDate, endDate, onChange }: DateRangeFilterProps) {
+  const wide = useSyncExternalStore(subscribeWidth, () => window.innerWidth >= 640, () => false);
   const selected: DateRange | undefined = startDate
     ? {
         from: parse(startDate, "yyyy-MM-dd", new Date()),
@@ -26,24 +33,27 @@ export function DateRangeFilter({ startDate, endDate, onChange }: DateRangeFilte
   const label = startDate ? `${startDate} 至 ${endDate || startDate}` : "选择日期范围";
 
   return (
-    <Field className="w-[240px]">
+    <div className="min-w-0">
       <Popover>
         <PopoverTrigger asChild>
-          <Button variant="outline" className="h-10 justify-start rounded-xl border-stone-200 bg-white px-3 font-normal text-stone-700">
-            <CalendarIcon className="size-4 text-stone-400" />
-            {label}
+          <Button variant="secondary" className={`h-9 w-full justify-start rounded-full px-3.5 text-xs ${selected
+            ? "bg-foreground text-canvas hover:bg-foreground/90"
+            : "bg-surface-sunken/70 hover:bg-surface-sunken"}`}>
+            <CalendarIcon className="size-4 opacity-75" />
+            <span className="truncate" title={label}>{label}</span>
           </Button>
         </PopoverTrigger>
-        <PopoverContent className="w-auto p-3" align="start">
+        <PopoverContent className="max-h-[var(--radix-popover-content-available-height)] w-auto overflow-y-auto p-2" align="start">
           <Calendar
             mode="range"
             defaultMonth={selected?.from}
             selected={selected}
             onSelect={(value) => onChange(value?.from ? format(value.from, "yyyy-MM-dd") : "", value?.to ? format(value.to, "yyyy-MM-dd") : "")}
-            numberOfMonths={2}
+            locale={zhCN}
+            numberOfMonths={wide ? 2 : 1}
           />
         </PopoverContent>
       </Popover>
-    </Field>
+    </div>
   );
 }

@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Brush, CalendarDays, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Copy, Download, Ellipsis, HardDrive, LoaderCircle, MessagesSquare, Minimize2, Plus, RefreshCw, Route, SlidersHorizontal, Star, Trash2, X } from "lucide-react";
+import { Brush, CalendarDays, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Copy, Download, Ellipsis, HardDrive, LoaderCircle, MessagesSquare, Minimize2, Plus, RefreshCw, Route, SlidersHorizontal, Star, Tag, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { ConversationFilter, UNLINKED_CONVERSATION_ID, conversationDisplayLabel } from "@/app/image-manager/components/conversation-filter";
+import { TagRulesDialog } from "@/app/image-manager/components/tag-rules-dialog";
 import { DateRangeFilter } from "@/components/date-range-filter";
 import { ImageLightbox } from "@/components/image-lightbox";
 import { Badge } from "@/components/ui/badge";
@@ -463,6 +464,7 @@ function ImageManagerContent() {
   const [tagDeleteTarget, setTagDeleteTarget] = useState<string | null>(null);
 
   const handleDeleteTag = async (tag: string) => {
+    if (tag === FAVORITE_TAG) return;
     try {
       const result = await deleteImageTag(tag);
       setAllTags((prev) => prev.filter((t) => t !== tag));
@@ -594,6 +596,7 @@ function ImageManagerContent() {
   useBottomRegionMode(selectedPaths.length > 0 ? "selection" : null);
   const bottomMode = useBottomRegion();
   const [storageOpen, setStorageOpen] = useState(false);
+  const [tagRulesOpen, setTagRulesOpen] = useState(false);
   const [busy, setBusy] = useState<"compress" | "clean" | null>(null);
   const locked = isSelectingAll || isDeleting || busy !== null;
   const filters = Number(Boolean(startDate || endDate)) + Number(Boolean(selectedConversationId)) + selectedTags.length + Number(Boolean(kind));
@@ -624,6 +627,9 @@ function ImageManagerContent() {
           <Button size="icon" variant="ghost" className="size-8" aria-label="图库更多操作"><Ellipsis /></Button>
         </PopoverTrigger>
         <PopoverContent align="end" className="w-60 p-1">
+          <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => setTagRulesOpen(true)}>
+            <Tag />规则分组
+          </Button>
           <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => setStorageOpen(true)}>
             <HardDrive />存储与磁盘运维
           </Button>
@@ -697,6 +703,9 @@ function ImageManagerContent() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" className="rounded-full" onClick={() => setTagRulesOpen(true)}>
+            <Tag />规则分组
+          </Button>
           <Button variant="secondary" className="rounded-full tabular-nums" onClick={() => setStorageOpen(true)}
             title="存储与磁盘运维" aria-label="存储与磁盘运维">
             <HardDrive className={tone} />{free === undefined ? "存储与磁盘运维" : `剩余 ${formatMb(free)}`}
@@ -732,12 +741,6 @@ function ImageManagerContent() {
           <button className={chip} aria-pressed={selectedTags.includes(FAVORITE_TAG)} onClick={() => toggleFilterTag(FAVORITE_TAG)}>
             <Star className="size-3.5 fill-status-warning-dot text-status-warning-dot" />收藏
           </button>
-          {allTags.includes(FAVORITE_TAG) && (
-            <button className="-ml-1 shrink-0 rounded-full p-1 text-muted-foreground hover:text-status-danger-fg"
-              title="删除「收藏」分类（会清空所有收藏）" aria-label="删除收藏分类" onClick={() => setTagDeleteTarget(FAVORITE_TAG)}>
-              <X className="size-3.5" />
-            </button>
-          )}
           {(["reference", "generated"] as const).map((value) => (
             <button key={value} className={chip} aria-pressed={kind === value} onClick={() => setKind(kind === value ? "" : value)}>
               {value === "reference" ? "参考图" : "生成图"}
@@ -1287,6 +1290,19 @@ function ImageManagerContent() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <TagRulesDialog
+        open={tagRulesOpen}
+        onOpenChange={setTagRulesOpen}
+        conversations={conversations}
+        allTags={allTags}
+        defaultConversationId={selectedConversationId}
+        onApplied={() => {
+          void loadImagesRef.current();
+        }}
+        onFilterByTag={(nextTag) => {
+          setSelectedTags([nextTag]);
+        }}
+      />
       <Dialog open={Boolean(tagDeleteTarget)} onOpenChange={(open) => { if (!open) setTagDeleteTarget(null); }}>
         <DialogContent className="max-w-sm rounded-2xl">
           <DialogHeader>

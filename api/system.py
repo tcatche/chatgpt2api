@@ -24,7 +24,18 @@ from services.image_service import (
 )
 from services.image_model_service import get_image_model_catalog, refresh_image_model_catalog
 from services.image_storage_service import ImageStorageError, image_storage_service
-from services.image_tags_service import FAVORITE_TAG, delete_tag, get_all_tags, get_tags_many, rel_from_public_url, set_tags, toggle_tag
+from services.image_tags_service import (
+    FAVORITE_TAG,
+    ConversationOwnerConflict,
+    apply_tag_rule,
+    delete_tag,
+    get_all_tags,
+    get_tags_many,
+    preview_tag_rule,
+    rel_from_public_url,
+    set_tags,
+    toggle_tag,
+)
 from services.log_service import log_service
 from services.proxy_service import proxy_settings, test_clearance, test_proxy
 
@@ -61,6 +72,25 @@ class ImageTagsLookupRequest(BaseModel):
 class ImageFavoriteRequest(BaseModel):
     url: str
     favorite: bool = True
+
+class ImageTagRuleItem(BaseModel):
+    id: str = ""
+    tag: str
+    pattern: str
+    enabled: bool = True
+
+class ImageTagRulesUpdateRequest(BaseModel):
+    rules: list[ImageTagRuleItem]
+
+class ImageTagRulePreviewRequest(BaseModel):
+    pattern: str
+    tag: str = ""
+    conversation_id: str = ""
+
+class ImageTagRuleApplyRequest(BaseModel):
+    pattern: str
+    tag: str
+    conversation_id: str = ""
 
 class LogDeleteRequest(BaseModel):
     ids: list[str] = []
@@ -319,14 +349,66 @@ def create_router(app_version: str) -> APIRouter:
         rel = body.path.strip().lstrip("/")
         if not rel:
             raise HTTPException(status_code=400, detail={"error": "path is required"})
-        tags = await run_in_threadpool(set_tags, rel, body.tags)
+        try:
+            tags = await run_in_threadpool(set_tags, rel, body.tags)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
         return {"ok": True, "tags": tags}
 
     @router.delete("/api/images/tags/{tag}")
     async def delete_image_tag(tag: str, authorization: str | None = Header(default=None)):
         require_admin(authorization)
-        count = await run_in_threadpool(delete_tag, tag)
+        cleaned_tag = tag.strip()
+        if not cleaned_tag:
+            raise HTTPException(status_code=400, detail={"error": "标签名不能为空"})
+        if cleaned_tag == FAVORITE_TAG:
+            raise HTTPException(status_code=400, detail={"error": "内置「收藏」分类不支持删除"})
+        count = await run_in_threadpool(delete_tag, cleaned_tag)
         return {"ok": True, "removed_from": count}
+
+    @router.get("/api/images/tag-rules")
+    async def list_image_tag_rules(authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        return {"rules": config.get_image_tag_rules()}
+
+    @router.put("/api/images/tag-rules")
+    async def save_image_tag_rules(body: ImageTagRulesUpdateRequest, authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        try:
+            rules = config.set_image_tag_rules([item.model_dump() for item in body.rules])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+        return {"ok": True, "rules": rules}
+
+    @router.post("/api/images/tag-rules/preview")
+    async def preview_image_tag_rule(body: ImageTagRulePreviewRequest, authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        try:
+            return await run_in_threadpool(
+                preview_tag_rule,
+                body.pattern,
+                body.tag,
+                body.conversation_id,
+            )
+        except ConversationOwnerConflict as exc:
+            raise HTTPException(status_code=409, detail={"error": str(exc)}) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+
+    @router.post("/api/images/tag-rules/apply")
+    async def apply_image_tag_rule(body: ImageTagRuleApplyRequest, authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        try:
+            return await run_in_threadpool(
+                apply_tag_rule,
+                body.pattern,
+                body.tag,
+                body.conversation_id,
+            )
+        except ConversationOwnerConflict as exc:
+            raise HTTPException(status_code=409, detail={"error": str(exc)}) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
 
     @router.post("/api/images/tags/lookup")
     async def lookup_image_tags(body: ImageTagsLookupRequest, authorization: str | None = Header(default=None)):

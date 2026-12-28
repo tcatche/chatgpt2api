@@ -1063,6 +1063,22 @@ class ImageSQLiteStore:
             for row in cur:
                 yield json.loads(row["payload_json"])
 
+    def iter_all_conversations(self, conversation_id: str = "") -> Iterator[tuple[str, dict[str, Any]]]:
+        """游标流式遍历全部（或指定）会话，供管理员图库规则匹配使用。"""
+        target_id = _clean(conversation_id)
+        with self.connect_readonly() as conn:
+            if target_id:
+                cur = conn.execute(
+                    "SELECT owner_id, payload_json FROM image_conversations WHERE conversation_id = ? ORDER BY updated_ts DESC",
+                    (target_id,),
+                )
+            else:
+                cur = conn.execute(
+                    "SELECT owner_id, payload_json FROM image_conversations ORDER BY updated_ts DESC",
+                )
+            for row in cur:
+                yield row["owner_id"], json.loads(row["payload_json"])
+
     def cleanup_owner_conversations(self, owner_id: str, planner: Any) -> dict[str, Any]:
         """在单个写事务内读取、复核并原子提交跨会话失败清理。"""
         with self.connect(immediate=True) as conn:
@@ -1453,6 +1469,42 @@ class ImageSQLiteStore:
             else:
                 conn.execute("DELETE FROM image_tags WHERE rel = ?", (rel,))
             return tags
+
+    def add_tags_many(self, paths: set[str], tags: list[str]) -> int:
+        """在单个 BEGIN IMMEDIATE 事务内给多张图片批量追加标签，保留原有标签并去重，返回实际新增打标的图片数。"""
+        cleaned_tags = list(dict.fromkeys(str(t).strip() for t in tags if str(t).strip()))
+        cleaned_paths = [str(p).strip() for p in paths if str(p).strip()]
+        if not cleaned_tags or not cleaned_paths:
+            return 0
+        updated = 0
+        with self.connect(immediate=True) as conn:
+            existing: dict[str, list[str]] = {}
+            chunk_size = 500
+            for start in range(0, len(cleaned_paths), chunk_size):
+                chunk = cleaned_paths[start : start + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT rel, tags_json FROM image_tags WHERE rel IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for row in rows:
+                    parsed = json.loads(row["tags_json"])
+                    if isinstance(parsed, list):
+                        existing[str(row["rel"])] = [str(t).strip() for t in parsed if str(t).strip()]
+            to_write: list[tuple[str, str]] = []
+            for rel in cleaned_paths:
+                current = list(dict.fromkeys(existing.get(rel, [])))
+                merged = list(dict.fromkeys([*current, *cleaned_tags]))
+                if len(merged) == len(current):
+                    continue
+                to_write.append((rel, json.dumps(merged, ensure_ascii=False, separators=(",", ":"))))
+                updated += 1
+            if to_write:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO image_tags (rel, tags_json) VALUES (?, ?)",
+                    to_write,
+                )
+        return updated
 
     def replace_all_tags(self, data: dict[str, list[str]]) -> None:
         rows: list[tuple[str, str]] = []

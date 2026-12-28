@@ -20,6 +20,7 @@ type ConversationFilterProps = {
   value: string;
   onChange: (value: string) => void;
   includeAll?: boolean;
+  includeUnlinked?: boolean;
   countField?: ConversationCountField;
   placeholder?: string;
   disabled?: boolean;
@@ -47,6 +48,7 @@ export function ConversationFilter({
   value,
   onChange,
   includeAll = true,
+  includeUnlinked = true,
   countField = "image_count",
   placeholder,
   disabled = false,
@@ -115,12 +117,14 @@ export function ConversationFilter({
             {includeAll ? (
               <ConversationOption active={value === ""} label="全部会话" count={null} onSelect={() => select("")} />
             ) : null}
-            <ConversationOption
-              active={value === UNLINKED_CONVERSATION_ID}
-              label="未关联"
-              count={unlinkedCount}
-              onSelect={() => select(UNLINKED_CONVERSATION_ID)}
-            />
+            {includeUnlinked ? (
+              <ConversationOption
+                active={value === UNLINKED_CONVERSATION_ID}
+                label="未关联"
+                count={unlinkedCount}
+                onSelect={() => select(UNLINKED_CONVERSATION_ID)}
+              />
+            ) : null}
             {options.map((option) => (
               <ConversationOption
                 key={option.id}

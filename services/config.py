@@ -4,9 +4,12 @@ import copy
 from dataclasses import dataclass
 import json
 import os
+import re
 import sys
+import threading
 from pathlib import Path
 import time
+import uuid
 
 from services.storage.base import StorageBackend
 
@@ -335,6 +338,76 @@ def _normalize_third_party_apps_settings(value: object) -> dict[str, object]:
     }
 
 
+def validate_tag_name(tag: str) -> None:
+    if not tag.strip():
+        raise ValueError("标签名不能为空")
+    if "/" in tag or "," in tag:
+        raise ValueError("标签名不能包含 / 或英文逗号")
+
+
+def validate_tag_rule_pattern(pattern: str) -> re.Pattern[str]:
+    text = str(pattern or "").strip()
+    if not text:
+        raise ValueError("正则表达式不能为空")
+    try:
+        compiled = re.compile(text)
+    except (re.error, OverflowError) as exc:
+        raise ValueError(f"正则表达式无效：{exc}") from exc
+
+    error = "正则规则严格区分大小写，不支持 (?i) 等忽略大小写标志"
+    if compiled.flags & re.IGNORECASE:
+        raise ValueError(error)
+    # 局部标志不体现在 flags 中。把开启的 i 换成无效标志交给 re 识别，
+    # 避免误判字符集、转义文本和注释中的字面量，也允许 (?-i:...)。
+    probe = re.sub(r"(\(\?[amsux]*)i(?=[aimsux]*(?:-[imsx]+)?:)", r"\1I", text)
+    if probe != text:
+        try:
+            re.compile(probe)
+        except re.error as exc:
+            raise ValueError(error) from exc
+    return compiled
+
+
+def _normalize_image_tag_rules(value: object, *, strict: bool = False) -> list[dict[str, object]]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        if strict:
+            raise ValueError("规则列表格式无效")
+        return []
+    normalized: list[dict[str, object]] = []
+    seen_ids: set[str] = set()
+    seen_pairs: set[tuple[str, str]] = set()
+    for index, raw in enumerate(value, 1):
+        if not isinstance(raw, dict):
+            if strict:
+                raise ValueError(f"第 {index} 条规则格式无效")
+            continue
+        tag = str(raw.get("tag") or "").strip()
+        pattern = str(raw.get("pattern") or "").strip()
+        try:
+            validate_tag_name(tag)
+            validate_tag_rule_pattern(pattern)
+        except ValueError as exc:
+            if strict:
+                raise ValueError(f"第 {index} 条规则的{exc}") from exc
+            continue
+        if strict and (tag, pattern) in seen_pairs:
+            raise ValueError(f"第 {index} 条规则的标签名和正则表达式与已有规则重复")
+        seen_pairs.add((tag, pattern))
+        rule_id = str(raw.get("id") or "").strip()
+        if not rule_id or rule_id in seen_ids:
+            rule_id = f"rule-{uuid.uuid4().hex[:12]}"
+        seen_ids.add(rule_id)
+        normalized.append({
+            "id": rule_id,
+            "tag": tag,
+            "pattern": pattern,
+            "enabled": _normalize_bool(raw.get("enabled"), True),
+        })
+    return normalized
+
+
 def _validate_image_storage_settings(settings: dict[str, object]) -> None:
     if not _normalize_bool(settings.get("enabled"), False):
         return
@@ -397,6 +470,7 @@ def _load_settings() -> LoadedSettings:
 
 class ConfigStore:
     def __init__(self, path: Path):
+        self._lock = threading.RLock()
         self.path = path
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         self.data = self._load()
@@ -414,8 +488,11 @@ class ConfigStore:
     def _load(self) -> dict[str, object]:
         return _read_json_object(self.path, name="config.json")
 
-    def _save(self) -> None:
-        self.path.write_text(json.dumps(self.data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    def _save(self, next_data: dict[str, object]) -> None:
+        with self._lock:
+            # Docker 可单文件挂载 config.json，需原地写入。
+            self.path.write_text(json.dumps(next_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            self.data = next_data
 
     @property
     def auth_key(self) -> str:
@@ -648,40 +725,42 @@ class ConfigStore:
         return value or "0.0.0"
 
     def get(self) -> dict[str, object]:
-        data = dict(self.data)
-        data["refresh_account_interval_minute"] = self.refresh_account_interval_minute
-        data["image_retention_days"] = self.image_retention_days
-        data["image_poll_timeout_secs"] = self.image_poll_timeout_secs
-        data["image_poll_interval_secs"] = self.image_poll_interval_secs
-        data["image_poll_initial_wait_secs"] = self.image_poll_initial_wait_secs
-        data.pop("image_timeout_retry_secs", None)
-        data["image_account_concurrency"] = self.image_account_concurrency
-        data["image_max_concurrency"] = self.image_max_concurrency
-        data["image_webp_output"] = self.image_webp_output
-        data["custom_image_models"] = self.custom_image_models
-        data["image_models"] = self.image_models
-        data["image_models_source"] = self.image_models_source
-        data["image_models_updated_at"] = self.image_models_updated_at
-        data["default_image_model"] = self.default_image_model
-        data["image_parallel_generation"] = self.image_parallel_generation
-        data["image_remove_conversation_after_result"] = self.image_remove_conversation_after_result
-        data["image_remove_conversation_always"] = self.image_remove_conversation_always
-        data["auto_remove_invalid_accounts"] = self.auto_remove_invalid_accounts
-        data["auto_remove_rate_limited_accounts"] = self.auto_remove_rate_limited_accounts
-        data["auto_relogin_after_refresh"] = self.auto_relogin_after_refresh
-        data["log_levels"] = self.log_levels
-        data["sensitive_words"] = self.sensitive_words
-        data["ai_review"] = self.ai_review
-        data["global_system_prompt"] = self.global_system_prompt
-        data["default_upstream_model_name"] = self.default_upstream_model_name
-        data["default_thinking_effort"] = self.default_thinking_effort
-        data["backup"] = self.get_backup_settings()
-        data["image_storage"] = self.get_image_storage_settings()
-        data["chat_completion_cache"] = self.get_chat_completion_cache_settings()
-        data["proxy_runtime"] = self.get_public_proxy_runtime_settings()
-        data["third_party_apps"] = self.get_third_party_apps_settings()
-        data.pop("auth-key", None)
-        return data
+        with self._lock:
+            data = dict(self.data)
+            data["refresh_account_interval_minute"] = self.refresh_account_interval_minute
+            data["image_retention_days"] = self.image_retention_days
+            data["image_poll_timeout_secs"] = self.image_poll_timeout_secs
+            data["image_poll_interval_secs"] = self.image_poll_interval_secs
+            data["image_poll_initial_wait_secs"] = self.image_poll_initial_wait_secs
+            data.pop("image_timeout_retry_secs", None)
+            data["image_account_concurrency"] = self.image_account_concurrency
+            data["image_max_concurrency"] = self.image_max_concurrency
+            data["image_webp_output"] = self.image_webp_output
+            data["custom_image_models"] = self.custom_image_models
+            data["image_models"] = self.image_models
+            data["image_models_source"] = self.image_models_source
+            data["image_models_updated_at"] = self.image_models_updated_at
+            data["default_image_model"] = self.default_image_model
+            data["image_parallel_generation"] = self.image_parallel_generation
+            data["image_remove_conversation_after_result"] = self.image_remove_conversation_after_result
+            data["image_remove_conversation_always"] = self.image_remove_conversation_always
+            data["auto_remove_invalid_accounts"] = self.auto_remove_invalid_accounts
+            data["auto_remove_rate_limited_accounts"] = self.auto_remove_rate_limited_accounts
+            data["auto_relogin_after_refresh"] = self.auto_relogin_after_refresh
+            data["log_levels"] = self.log_levels
+            data["sensitive_words"] = self.sensitive_words
+            data["ai_review"] = self.ai_review
+            data["global_system_prompt"] = self.global_system_prompt
+            data["default_upstream_model_name"] = self.default_upstream_model_name
+            data["default_thinking_effort"] = self.default_thinking_effort
+            data["backup"] = self.get_backup_settings()
+            data["image_storage"] = self.get_image_storage_settings()
+            data["chat_completion_cache"] = self.get_chat_completion_cache_settings()
+            data["proxy_runtime"] = self.get_public_proxy_runtime_settings()
+            data["third_party_apps"] = self.get_third_party_apps_settings()
+            data.pop("auth-key", None)
+            data.pop("image_tag_rules", None)
+            return data
 
     def get_proxy_settings(self) -> str:
         return str(self.data.get("proxy") or "").strip()
@@ -704,47 +783,58 @@ class ConfigStore:
     def get_third_party_apps_settings(self) -> dict[str, object]:
         return _normalize_third_party_apps_settings(self.data.get("third_party_apps"))
 
+    def get_image_tag_rules(self) -> list[dict[str, object]]:
+        with self._lock:
+            return _normalize_image_tag_rules(self.data.get("image_tag_rules"), strict=False)
+
+    def set_image_tag_rules(self, rules: list[dict[str, object]]) -> list[dict[str, object]]:
+        with self._lock:
+            validated = _normalize_image_tag_rules(rules, strict=True)
+            self._save({**self.data, "image_tag_rules": validated})
+            return copy.deepcopy(validated)
+
     def update(self, data: dict[str, object]) -> dict[str, object]:
-        incoming = dict(data or {})
-        next_data = dict(self.data)
-        next_data.update(incoming)
-        if "image_models_cache" in incoming:
-            next_data["image_models_cache"] = _normalize_image_model_list(next_data.get("image_models_cache"))
-        if "custom_image_models" in next_data:
-            next_data["custom_image_models"] = _normalize_custom_image_models(next_data.get("custom_image_models"))
-        next_data.pop("image_models", None)
-        default_image_model = str(next_data.get("default_image_model") or DEFAULT_IMAGE_MODEL).strip().lower()
-        available_image_models = _image_models_with_cache(
-            next_data.get("image_models_cache"),
-            next_data.get("custom_image_models"),
-        )
-        next_data["default_image_model"] = (
-            default_image_model if default_image_model in available_image_models else DEFAULT_IMAGE_MODEL
-        )
-        if "backup" in next_data:
-            next_data["backup"] = _normalize_backup_settings(next_data.get("backup"))
-        if "image_storage" in next_data:
-            next_data["image_storage"] = _normalize_image_storage_settings(next_data.get("image_storage"))
-            _validate_image_storage_settings(next_data["image_storage"])
-        if "chat_completion_cache" in next_data:
-            next_data["chat_completion_cache"] = _normalize_chat_completion_cache_settings(
-                next_data.get("chat_completion_cache")
+        with self._lock:
+            incoming = dict(data or {})
+            incoming.pop("image_tag_rules", None)
+            next_data = dict(self.data)
+            next_data.update(incoming)
+            if "image_models_cache" in incoming:
+                next_data["image_models_cache"] = _normalize_image_model_list(next_data.get("image_models_cache"))
+            if "custom_image_models" in next_data:
+                next_data["custom_image_models"] = _normalize_custom_image_models(next_data.get("custom_image_models"))
+            next_data.pop("image_models", None)
+            default_image_model = str(next_data.get("default_image_model") or DEFAULT_IMAGE_MODEL).strip().lower()
+            available_image_models = _image_models_with_cache(
+                next_data.get("image_models_cache"),
+                next_data.get("custom_image_models"),
             )
-        if "third_party_apps" in next_data:
-            next_data["third_party_apps"] = _normalize_third_party_apps_settings(next_data.get("third_party_apps"))
-        if "proxy_runtime" in next_data:
-            incoming_runtime = next_data.get("proxy_runtime")
-            if isinstance(incoming_runtime, dict):
-                previous_clearance = self.get_proxy_runtime_settings().get("clearance")
-                if isinstance(previous_clearance, dict):
-                    incoming_runtime = dict(incoming_runtime)
-                    incoming_runtime["_existing_cf_cookies"] = previous_clearance.get("cf_cookies")
-                    incoming_runtime["_existing_cf_clearance"] = previous_clearance.get("cf_clearance")
-            next_data["proxy_runtime"] = _normalize_proxy_runtime_settings(incoming_runtime)
-        next_data.pop("backup_state", None)
-        self.data = next_data
-        self._save()
-        return self.get()
+            next_data["default_image_model"] = (
+                default_image_model if default_image_model in available_image_models else DEFAULT_IMAGE_MODEL
+            )
+            if "backup" in next_data:
+                next_data["backup"] = _normalize_backup_settings(next_data.get("backup"))
+            if "image_storage" in next_data:
+                next_data["image_storage"] = _normalize_image_storage_settings(next_data.get("image_storage"))
+                _validate_image_storage_settings(next_data["image_storage"])
+            if "chat_completion_cache" in next_data:
+                next_data["chat_completion_cache"] = _normalize_chat_completion_cache_settings(
+                    next_data.get("chat_completion_cache")
+                )
+            if "third_party_apps" in next_data:
+                next_data["third_party_apps"] = _normalize_third_party_apps_settings(next_data.get("third_party_apps"))
+            if "proxy_runtime" in next_data:
+                incoming_runtime = next_data.get("proxy_runtime")
+                if isinstance(incoming_runtime, dict):
+                    previous_clearance = self.get_proxy_runtime_settings().get("clearance")
+                    if isinstance(previous_clearance, dict):
+                        incoming_runtime = dict(incoming_runtime)
+                        incoming_runtime["_existing_cf_cookies"] = previous_clearance.get("cf_cookies")
+                        incoming_runtime["_existing_cf_clearance"] = previous_clearance.get("cf_clearance")
+                next_data["proxy_runtime"] = _normalize_proxy_runtime_settings(incoming_runtime)
+            next_data.pop("backup_state", None)
+            self._save(next_data)
+            return self.get()
 
     def get_backup_settings(self) -> dict[str, object]:
         return _normalize_backup_settings(self.data.get("backup"))

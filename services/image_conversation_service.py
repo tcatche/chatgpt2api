@@ -721,6 +721,22 @@ class ImageConversationService:
         items.sort(key=lambda item: _timestamp(item.get("updatedAt")), reverse=True)
         yield from items
 
+    def iter_all_conversations(self, conversation_id: str = "") -> Iterator[tuple[str, dict[str, Any]]]:
+        """遍历全部（或指定 ID 的）生图会话，供管理员图库规则分组匹配提示词。"""
+        target_id = _clean(conversation_id)
+        if self._sqlite is not None:
+            yield from self._sqlite.iter_all_conversations(target_id)
+            return
+        with self._lock:
+            items = [
+                dict(item)
+                for item in self._items.values()
+                if not target_id or _clean(item.get("id")) == target_id
+            ]
+        items.sort(key=lambda item: _timestamp(item.get("updatedAt")), reverse=True)
+        for item in items:
+            yield _clean(item.get("owner_id")), item
+
     def list_prompt_failures(self, identity: dict[str, object]) -> dict[str, Any]:
         """跨会话按归一化提示词去重聚合失败任务，并统计每条提示词的总失败/总成功次数。"""
         owner = _owner_id(identity)

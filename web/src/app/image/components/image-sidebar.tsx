@@ -1,18 +1,25 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Ellipsis, ImageIcon, Images, LoaderCircle, Pencil, Pin, PinOff, Plus, Search, Trash2, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { request } from "@/lib/request";
 import { cn } from "@/lib/utils";
-import type { CardChanges, ImageConversationSummary } from "@/store/image-conversations";
+import {
+  sortImageConversations,
+  type CardChanges,
+  type ImageConversationSortBy,
+  type ImageConversationSummary,
+} from "@/store/image-conversations";
 
 type ImageSidebarProps = {
   conversations: ImageConversationSummary[];
   isLoadingHistory: boolean;
   selectedConversationId: string | null;
+  sortBy?: ImageConversationSortBy;
+  onSortByChange?: (sortBy: ImageConversationSortBy) => void;
   onCreateDraft: () => void;
   onOpenFailureManager?: () => void;
   onSelectConversation: (id: string) => void;
@@ -68,6 +75,8 @@ export function ImageSidebar({
   conversations,
   isLoadingHistory,
   selectedConversationId,
+  sortBy = "updatedAt",
+  onSortByChange,
   onCreateDraft,
   onOpenFailureManager,
   onSelectConversation,
@@ -79,7 +88,12 @@ export function ImageSidebar({
   const [query, setQuery] = useState("");
   const [menuId, setMenuId] = useState<string | null>(null);
   const term = query.trim().toLocaleLowerCase();
-  const visible = term ? conversations.filter((item) => item.title.toLocaleLowerCase().includes(term)) : conversations;
+  const visible = useMemo(() => {
+    const filtered = term
+      ? conversations.filter((item) => item.title.toLocaleLowerCase().includes(term))
+      : conversations;
+    return sortImageConversations(filtered, sortBy);
+  }, [conversations, sortBy, term]);
   const totalFailedCount = conversations.reduce((sum, item) => sum + (item.failedCount || 0), 0);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
@@ -146,6 +160,29 @@ export function ImageSidebar({
           {query && <button type="button" aria-label="清空搜索" onClick={() => setQuery("")}
             className="absolute top-0 right-0 flex size-9 items-center justify-center text-muted-foreground"><X className="size-4" /></button>}
         </div>
+        {onSortByChange ? (
+          <div role="group" aria-label="会话排序方式" className="grid grid-cols-2 rounded-full bg-surface-sunken/75 p-0.5 text-xs">
+            {([
+              ["updatedAt", "按更新时间"],
+              ["createdAt", "按创建时间"],
+            ] as const).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={sortBy === value}
+                onClick={() => onSortByChange(value)}
+                className={cn(
+                  "rounded-full py-1 text-center transition-colors",
+                  sortBy === value
+                    ? "bg-surface font-medium text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        ) : null}
         <div className="thin-scroll -mx-2 min-h-0 flex-1 space-y-1 overflow-y-auto px-2 py-1">
           {isLoadingHistory ? (
             <div className="flex items-center gap-2 px-2 py-3 text-sm text-muted-foreground">
@@ -197,7 +234,14 @@ export function ImageSidebar({
                     {running > 0 && <span className="text-status-warning-fg">生成中 {running}</span>}
                     {queued > 0 && <span className="text-status-warning-fg">排队 {queued}</span>}
                     {item.failedCount > 0 && <span className="text-status-danger-fg">失败 {item.failedCount}</span>}
-                    {!running && !queued && <time className="text-muted-foreground">{formatConversationTime(item.updatedAt)}</time>}
+                    {!running && !queued && (
+                      <time
+                        className="text-muted-foreground"
+                        title={`创建于 ${formatConversationTime(item.createdAt || item.updatedAt)} · 更新于 ${formatConversationTime(item.updatedAt)}`}
+                      >
+                        {formatConversationTime(sortBy === "createdAt" ? (item.createdAt || item.updatedAt) : item.updatedAt)}
+                      </time>
+                    )}
                   </div>
                 </div>
                 {!editing && (

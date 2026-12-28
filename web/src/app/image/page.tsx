@@ -55,6 +55,7 @@ import {
   type CardChanges,
   type ImageConversation,
   type ImageConversationMode,
+  type ImageConversationSortBy,
   type ImageConversationSummary,
   type ImageTurn,
   type StoredImage,
@@ -68,6 +69,7 @@ const IMAGE_QUALITY_STORAGE_KEY = "chatgpt2api:image_last_quality";
 const IMAGE_MODEL_STORAGE_KEY = "chatgpt2api:image_last_model";
 const IMAGE_COUNT_STORAGE_KEY = "chatgpt2api:image_last_count";
 const SCROLL_POSITIONS_STORAGE_KEY = "chatgpt2api:image_scroll_positions";
+const CONVERSATION_SORT_STORAGE_KEY = "chatgpt2api:image_conversation_sort_by";
 const SCROLL_TO_LATEST_THRESHOLD = 160;
 const FAVORITE_TAG = "收藏";
 const FALLBACK_IMAGE_MODELS: ImageModel[] = [
@@ -78,6 +80,27 @@ const FALLBACK_IMAGE_MODELS: ImageModel[] = [
   "gpt-5-5",
   "gpt-5-3",
 ];
+
+function readImagePreference(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeImagePreference(key: string, value: string | null) {
+  try {
+    if (value === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, value);
+  } catch {
+    // 存储不可用时，页面仍沿用当前会话的选择。
+  }
+}
+
+function readConversationSortBy(): ImageConversationSortBy {
+  return readImagePreference(CONVERSATION_SORT_STORAGE_KEY) === "createdAt" ? "createdAt" : "updatedAt";
+}
 
 function loadScrollPositions(): Map<string, number> {
   if (typeof window === "undefined") return new Map();
@@ -543,6 +566,8 @@ let draftOwner = "";
 
 function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string }) {
   const [collapsed, setCollapsed] = useState(false);
+  const [conversationSortBy, setConversationSortBy] = useState<ImageConversationSortBy>(readConversationSortBy);
+  const conversationSortByRef = useRef(conversationSortBy);
   const [editing, setEditing] = useState(false);
   const carryDraft = useRef(false);
   const restored = useRef(false);
@@ -551,12 +576,17 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
       drafts.clear();
       draftOwner = owner;
     }
-    setCollapsed(localStorage.getItem(SIDEBAR_KEY) === "true");
+    setCollapsed(readImagePreference(SIDEBAR_KEY) === "true");
   }, [owner]);
   const toggleSidebar = () => {
-    localStorage.setItem(SIDEBAR_KEY, String(!collapsed));
     setCollapsed(!collapsed);
+    writeImagePreference(SIDEBAR_KEY, String(!collapsed));
   };
+  const changeConversationSortBy = useCallback((next: ImageConversationSortBy) => {
+    conversationSortByRef.current = next;
+    setConversationSortBy(next);
+    writeImagePreference(CONVERSATION_SORT_STORAGE_KEY, next);
+  }, []);
   // 提交节流：连点发送时忽略重复触发，避免并发创建多个会话
   const submitLockRef = useRef(false);
   // 批量/生成类操作在点击瞬间加锁（ref 同步），React 状态还没重渲染也不会重复创建任务
@@ -861,14 +891,10 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
 
   const loadHistory = useCallback(async () => {
     try {
-      const storedRatio =
-        typeof window !== "undefined" ? window.localStorage.getItem(IMAGE_RATIO_STORAGE_KEY) : null;
-      const storedTier =
-        typeof window !== "undefined" ? window.localStorage.getItem(IMAGE_TIER_STORAGE_KEY) : null;
-      const storedQuality =
-        typeof window !== "undefined" ? window.localStorage.getItem(IMAGE_QUALITY_STORAGE_KEY) : null;
-      const storedCount =
-        typeof window !== "undefined" ? window.localStorage.getItem(IMAGE_COUNT_STORAGE_KEY) : null;
+      const storedRatio = readImagePreference(IMAGE_RATIO_STORAGE_KEY);
+      const storedTier = readImagePreference(IMAGE_TIER_STORAGE_KEY);
+      const storedQuality = readImagePreference(IMAGE_QUALITY_STORAGE_KEY);
+      const storedCount = readImagePreference(IMAGE_COUNT_STORAGE_KEY);
       const nextRatio = storedRatio || "1:1";
       const nextTier = storedTier || "1k";
       setImageRatio(nextRatio);
@@ -879,8 +905,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
       setImageQuality(storedQuality || "auto");
       setImageCount(storedCount ? clampImageCount(storedCount) : "1");
 
-      const storedConversationId =
-        typeof window !== "undefined" ? window.localStorage.getItem(ACTIVE_CONVERSATION_STORAGE_KEY) : null;
+      const storedConversationId = readImagePreference(ACTIVE_CONVERSATION_STORAGE_KEY);
       const params = new URLSearchParams(window.location.search);
       const sourceId = params.get("conversation");
       const turnId = params.get("turn");
@@ -901,6 +926,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
           const cached = hydratedConversationsRef.current.get(item.id);
           return cached ? summaryFromConversation(cached, item) : item;
         }),
+        conversationSortByRef.current,
       );
       conversationsRef.current = mergedItems;
       setConversations(mergedItems);
@@ -983,7 +1009,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
           return;
         }
         setImageModels(available);
-        const storedModel = typeof window !== "undefined" ? window.localStorage.getItem(IMAGE_MODEL_STORAGE_KEY) : null;
+        const storedModel = readImagePreference(IMAGE_MODEL_STORAGE_KEY);
         const configuredDefaultModel = String(catalog.default_image_model || "").trim();
         setImageModel((current) => {
           if (restored.current && available.includes(current)) return current;
@@ -1136,11 +1162,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
     // 等历史列表恢复选中项后再写入，避免首次渲染把上次会话清掉。
     if (isLoadingHistory || typeof window === "undefined") return;
 
-    if (selectedConversationId) {
-      window.localStorage.setItem(ACTIVE_CONVERSATION_STORAGE_KEY, selectedConversationId);
-    } else {
-      window.localStorage.removeItem(ACTIVE_CONVERSATION_STORAGE_KEY);
-    }
+    writeImagePreference(ACTIVE_CONVERSATION_STORAGE_KEY, selectedConversationId);
   }, [isLoadingHistory, selectedConversationId]);
 
   useEffect(() => {
@@ -1148,21 +1170,22 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
       return;
     }
 
-    window.localStorage.setItem(IMAGE_RATIO_STORAGE_KEY, imageRatio);
-    window.localStorage.setItem(IMAGE_TIER_STORAGE_KEY, imageTier);
-    window.localStorage.setItem(IMAGE_QUALITY_STORAGE_KEY, imageQuality);
-    window.localStorage.setItem(IMAGE_MODEL_STORAGE_KEY, imageModel);
+    writeImagePreference(IMAGE_RATIO_STORAGE_KEY, imageRatio);
+    writeImagePreference(IMAGE_TIER_STORAGE_KEY, imageTier);
+    writeImagePreference(IMAGE_QUALITY_STORAGE_KEY, imageQuality);
+    writeImagePreference(IMAGE_MODEL_STORAGE_KEY, imageModel);
   }, [imageRatio, imageTier, imageQuality, imageModel]);
 
   useEffect(() => {
     if (typeof window !== "undefined" && parsedCount > 0) {
-      window.localStorage.setItem(IMAGE_COUNT_STORAGE_KEY, String(parsedCount));
+      writeImagePreference(IMAGE_COUNT_STORAGE_KEY, String(parsedCount));
     }
   }, [parsedCount]);
 
   useEffect(() => {
     if (selectedConversationId && !conversations.some((conversation) => conversation.id === selectedConversationId)) {
-      setSelectedConversationId(pickFallbackConversationId(conversations));
+      const sorted = sortImageConversations(conversations, conversationSortByRef.current);
+      setSelectedConversationId(pickFallbackConversationId(sorted));
     }
   }, [conversations, selectedConversationId]);
 
@@ -1478,7 +1501,10 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
     // 先把会话从列表里摘掉，接口在后台跑；失败时把原文回填，避免主人干等
     const removedIndex = conversations.findIndex((item) => item.id === id);
     const removedSummary = removedIndex >= 0 ? conversations[removedIndex] : null;
-    const nextConversations = conversations.filter((item) => item.id !== id);
+    const nextConversations = sortImageConversations(
+      conversations.filter((item) => item.id !== id),
+      conversationSortByRef.current,
+    );
     conversationsRef.current = nextConversations;
     setConversations(nextConversations);
     hydratedConversationsRef.current.delete(id);
@@ -2899,6 +2925,8 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
             conversations={conversations}
             isLoadingHistory={isLoadingHistory}
             selectedConversationId={selectedConversationId}
+            sortBy={conversationSortBy}
+            onSortByChange={changeConversationSortBy}
             onCreateDraft={handleCreateDraft}
             onOpenFailureManager={() => setIsFailureManagerOpen(true)}
             onSelectConversation={setSelectedConversationId}
@@ -2917,6 +2945,8 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
                 conversations={conversations}
                 isLoadingHistory={isLoadingHistory}
                 selectedConversationId={selectedConversationId}
+                sortBy={conversationSortBy}
+                onSortByChange={changeConversationSortBy}
                 onCreateDraft={() => {
                   handleCreateDraft();
                   setIsHistoryOpen(false);

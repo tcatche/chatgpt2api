@@ -15,6 +15,7 @@ from services.account_service import ImageUploadLimitError, account_service
 from services.config import config
 from services.image_errors import image_error_code
 from services.image_storage_service import image_storage_service
+from services.image_tags_service import apply_auto_tag_rules_for_prompt
 from services.openai_backend_api import (
     ImageContentPolicyError,
     ImagePollTimeoutError,
@@ -226,10 +227,6 @@ def encode_images(images: Iterable[tuple[bytes, str, str]]) -> list[str]:
     return [base64.b64encode(data).decode("ascii") for data, _, _ in images if data]
 
 
-def save_image_bytes(image_data: bytes, base_url: str | None = None) -> str:
-    return image_storage_service.save(image_data, base_url).url
-
-
 def message_text(content: Any) -> str:
     if isinstance(content, str):
         return content
@@ -349,22 +346,30 @@ def format_image_result(
     message: str = "",
 ) -> dict[str, Any]:
     data: list[dict[str, Any]] = []
-    for item in items:
-        b64_json = str(item.get("b64_json") or "").strip()
-        if not b64_json:
-            continue
-        revised_prompt = str(item.get("revised_prompt") or prompt).strip() or prompt
-        if response_format == "b64_json":
-            data.append({
-                "b64_json": b64_json,
-                "url": save_image_bytes(base64.b64decode(b64_json), base_url),
-                "revised_prompt": revised_prompt,
-            })
-        else:
-            data.append({
-                "url": save_image_bytes(base64.b64decode(b64_json), base_url),
-                "revised_prompt": revised_prompt,
-            })
+    saved_rels: list[str] = []
+    try:
+        for item in items:
+            b64_json = str(item.get("b64_json") or "").strip()
+            if not b64_json:
+                continue
+            revised_prompt = str(item.get("revised_prompt") or prompt).strip() or prompt
+            stored = image_storage_service.save(base64.b64decode(b64_json), base_url)
+            if stored.rel:
+                saved_rels.append(stored.rel)
+            if response_format == "b64_json":
+                data.append({
+                    "b64_json": b64_json,
+                    "url": stored.url,
+                    "revised_prompt": revised_prompt,
+                })
+            else:
+                data.append({
+                    "url": stored.url,
+                    "revised_prompt": revised_prompt,
+                })
+    finally:
+        if saved_rels and prompt:
+            apply_auto_tag_rules_for_prompt(prompt, saved_rels)
     result: dict[str, Any] = {"created": created or int(time.time()), "data": data}
     if message and not data:
         result["message"] = message

@@ -270,8 +270,33 @@ function normalizeConversation(conversation: ImageConversation & Record<string, 
   };
 }
 
-export function sortImageConversations(summaries: ImageConversationSummary[]): ImageConversationSummary[] {
-  return [...summaries].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt));
+export type ImageConversationSortBy = "updatedAt" | "createdAt";
+
+function parseConversationTimeMs(value?: string): number {
+  if (!value) return Number.NEGATIVE_INFINITY;
+  // 保留显式时区。没有时区的日期时间按浏览器本地时间解析。
+  const iso = value.trim().replace(" ", "T").replace(/\.(\d+)/, (_, fraction: string) =>
+    "." + fraction.slice(0, 3).padEnd(3, "0"),
+  );
+  const time = Date.parse(iso);
+  return Number.isFinite(time) ? time : Number.NEGATIVE_INFINITY;
+}
+
+export function sortImageConversations(
+  summaries: ImageConversationSummary[],
+  sortBy: ImageConversationSortBy = "updatedAt",
+): ImageConversationSummary[] {
+  return summaries
+    .map((item) => ({
+      item,
+      time: parseConversationTimeMs(sortBy === "createdAt" ? item.createdAt || item.updatedAt : item.updatedAt),
+    }))
+    .sort((a, b) =>
+      Number(b.item.pinned) - Number(a.item.pinned) ||
+      b.time - a.time ||
+      (a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0),
+    )
+    .map(({ item }) => item);
 }
 
 export type CardChanges = { pinned?: boolean; cover?: string };

@@ -819,6 +819,62 @@ export async function deleteImageTag(tag: string) {
   });
 }
 
+export type ImageTagRule = {
+  id: string;
+  tag: string;
+  pattern: string;
+  enabled: boolean;
+};
+
+export type ImageTagRulePreviewSample = {
+  conversation_id: string;
+  conversation_title: string;
+  prompt_preview: string;
+  image_count: number;
+};
+
+export type ImageTagRulePreviewResponse = {
+  matched_images: number;
+  new_images: number;
+  matched_turns: number;
+  matched_conversations: number;
+  samples: ImageTagRulePreviewSample[];
+};
+
+export type ImageTagRuleApplyResponse = {
+  ok: boolean;
+  tag: string;
+  matched_images: number;
+  tagged_images: number;
+  matched_turns: number;
+  matched_conversations: number;
+};
+
+export async function fetchImageTagRules() {
+  return httpRequest<{ rules: ImageTagRule[] }>("/api/images/tag-rules");
+}
+
+export async function saveImageTagRules(rules: Array<Pick<ImageTagRule, "tag" | "pattern" | "enabled"> & { id?: string }>) {
+  return httpRequest<{ ok: boolean; rules: ImageTagRule[] }>("/api/images/tag-rules", {
+    method: "PUT",
+    body: { rules },
+  });
+}
+
+export async function previewImageTagRule(payload: { pattern: string; tag?: string; conversation_id?: string }) {
+  return httpRequest<ImageTagRulePreviewResponse>("/api/images/tag-rules/preview", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export async function applyImageTagRule(payload: { pattern: string; tag: string; conversation_id?: string }) {
+  return httpRequest<ImageTagRuleApplyResponse>("/api/images/tag-rules/apply", {
+    method: "POST",
+    body: payload,
+  });
+}
+
 export async function lookupImageTags(urls: string[]) {
   return httpRequest<{ items: Array<{ url: string; rel: string; tags: string[] }> }>("/api/images/tags/lookup", {
     method: "POST",

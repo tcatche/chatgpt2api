@@ -351,6 +351,6 @@ def create_router() -> APIRouter:
             extension=_extension_for_mime(mime_type),
             content_type=mime_type,
         )
-        return {"url": stored.url, "name": file.filename or "image", "type": mime_type}
+        return {"url": stored.url, "rel": stored.rel, "name": file.filename or "image", "type": mime_type}
 
     return router

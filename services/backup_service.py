@@ -870,6 +870,10 @@ class BackupService:
                     self._add_file_to_archive(archive, IMAGE_INDEX_FILE, "data/image_index.json")
             if include_conversations:
                 if sqlite_snapshot is not None:
+                    self._add_bytes_to_archive(
+                        archive, "data/image_prompt_tasks.json",
+                        _json_bytes({"prompt_tasks": sqlite_snapshot["prompt_tasks"]}),
+                    )
                     conversations_list = sqlite_snapshot["conversations"]
                     if conversations_list:
                         for item in conversations_list:
@@ -890,6 +894,9 @@ class BackupService:
                             _json_bytes({"conversations": []}),
                         )
                 else:
+                    self._add_file_to_archive(
+                        archive, DATA_DIR / "image_prompt_tasks.json", "data/image_prompt_tasks.json",
+                    )
                     self._add_file_to_archive(
                         archive,
                         DATA_DIR / "image_conversations.json",

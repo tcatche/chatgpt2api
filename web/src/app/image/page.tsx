@@ -12,6 +12,9 @@ import { ImageComposer, splitBatchPrompts, resolveSizePreset } from "@/app/image
 import type { EditedRetry } from "@/app/image/components/retry-prompt-editor";
 import { ConversationToolbar } from "@/app/image/components/conversation-toolbar";
 import { FailureManagerDialog } from "@/app/image/components/failure-manager-dialog";
+import { PromptTaskDialog } from "@/app/image/components/prompt-task-dialog";
+import { shouldAutoPollConversation } from "@/app/image/prompt-task-utils";
+import type { ApiError } from "@/lib/request";
 import { ImageDrawingDialog } from "@/app/image/components/image-drawing-dialog";
 import { ImageResults, buildTurnLightboxImages, hasTurnLightboxImages, type ImageLightboxGroup, type ImageLightboxGroupKind, type ImageLightboxItem } from "@/app/image/components/image-results";
 import { ImageSidebar } from "@/app/image/components/image-sidebar";
@@ -540,7 +543,7 @@ async function recoverConversationHistory(conversation: ImageConversation): Prom
   }
   const updatedAt = new Date().toISOString();
   try {
-    await patchImageConversationTurns(conversation.id, changedTurns, updatedAt);
+    await patchImageConversationTurns(conversation.id, changedTurns, updatedAt, [], { allowCreateTurns: false });
     return { ...conversation, turns, updatedAt };
   } catch (error) {
     toast.error(error instanceof Error ? error.message : "保存恢复的生图记录失败");
@@ -595,6 +598,11 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
   const [stoppingQueues, setStoppingQueues] = useState<Set<string>>(new Set());
   const batchExecutingRef = useRef(false);
   const conversationsRef = useRef<ImageConversationSummary[]>([]);
+  const refreshRevision = useRef(0);
+  const pausedQueues = useRef(new Set<string>());
+  // 临时过期提示只用于显示。同轮其他图片完成时，PATCH 仍携带该槽位的服务端快照。
+  const localExpirySnapshots = useRef(new WeakMap<StoredImage, StoredImage>());
+  const lastAppliedTurnRef = useRef<string | null>(null);
   const hydratedConversationsRef = useRef<Map<string, ImageConversation>>(new Map());
   const hydratingConversationsRef = useRef<Map<string, Promise<ImageConversation | null>>>(new Map());
   const hydrateConversationRef = useRef<((id: string) => Promise<ImageConversation | null>) | null>(null);
@@ -623,6 +631,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
   const [imageModels, setImageModels] = useState<ImageModel[]>(FALLBACK_IMAGE_MODELS);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isFailureManagerOpen, setIsFailureManagerOpen] = useState(false);
+  const [isPromptTaskOpen, setIsPromptTaskOpen] = useState(false);
   const [jumpRevision, setJumpRevision] = useState(0);
   const [referenceImages, setReferenceImages] = useState<StoredReferenceImage[]>([]);
   const [maskImages, setMaskImages] = useState<StoredReferenceImage[]>([]);
@@ -915,8 +924,9 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
         void hydrateConversationRef.current?.(preloadId).catch(() => null);
       }
 
+      const revision = ++refreshRevision.current;
       const items = await listImageConversations();
-      if (loadCancelledRef.current) {
+      if (loadCancelledRef.current || revision !== refreshRevision.current) {
         return;
       }
 
@@ -1200,7 +1210,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
       if (cache.size <= MAX_HYDRATED_CONVERSATIONS) {
         break;
       }
-      if (key === selectedConversationIdRef.current || activeConversationQueueIds.has(key)) {
+      if (key === conversation.id || key === selectedConversationIdRef.current || activeConversationQueueIds.has(key)) {
         continue;
       }
       cache.delete(key);
@@ -1232,7 +1242,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
     const nextConversations = sortImageConversations([
       nextSummary,
       ...conversationsRef.current.filter((item) => item.id !== conversation.id),
-    ]);
+    ], conversationSortByRef.current);
     conversationsRef.current = nextConversations;
     setConversations(nextConversations);
   }, [putHydratedConversation]);
@@ -1268,7 +1278,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
           const nextConversations = sortImageConversations([
             summaryFromConversation(recovered, prevSummary),
             ...conversationsRef.current.filter((item) => item.id !== recovered.id),
-          ]);
+          ], conversationSortByRef.current);
           conversationsRef.current = nextConversations;
           setConversations(nextConversations);
         }
@@ -1287,48 +1297,129 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
   );
   hydrateConversationRef.current = hydrateConversation;
 
+  const refreshSummaries = useCallback(async () => {
+    const revision = ++refreshRevision.current;
+    const before = new Map(conversationsRef.current.map((item) => [item.id, item]));
+    const items = await listImageConversations();
+    if (loadCancelledRef.current || revision !== refreshRevision.current) return;
+    const latest = new Map(conversationsRef.current.map((item) => [item.id, item]));
+    const merged: ImageConversationSummary[] = [];
+    for (const item of items) {
+      const current = latest.get(item.id);
+      latest.delete(item.id);
+      if (!current && before.has(item.id)) continue;
+      const cached = hydratedConversationsRef.current.get(item.id);
+      if (current && (current !== before.get(item.id) ||
+          (cached && (activeConversationQueueIds.has(item.id) ||
+            shouldAutoPollConversation(current, selectedConversationIdRef.current, cached))))) {
+        merged.push(current);
+      } else {
+        // 摘要已推进，切回后台会话时必须重新读取正文。
+        if (cached && item.id !== selectedConversationIdRef.current &&
+            (current?.stats.queued || current?.stats.running || item.updatedAt !== current?.updatedAt)) {
+          hydratedConversationsRef.current.delete(item.id);
+        }
+        merged.push(item);
+      }
+    }
+    for (const item of latest.values()) {
+      if (!before.has(item.id)) merged.push(item);
+    }
+    const sorted = sortImageConversations(merged, conversationSortByRef.current);
+    conversationsRef.current = sorted;
+    setConversations(sorted);
+  }, []);
+
+  const refreshAffectedConversations = useCallback(async (affectedIds: string[]) => {
+    const resumeClients = new Set<string>();
+    for (const id of affectedIds) {
+      const cached = hydratedConversationsRef.current.get(id);
+      const summary = conversationsRef.current.find((item) => item.id === id);
+      if (cached && summary && shouldAutoPollConversation(summary, null, cached)) resumeClients.add(id);
+      hydratedConversationsRef.current.delete(id);
+      hydratingConversationsRef.current.delete(id);
+      pausedQueues.current.delete(id);
+    }
+    window.dispatchEvent(new Event("image-active-tasks-changed"));
+    try {
+      await refreshSummaries();
+    } finally {
+      const id = selectedConversationIdRef.current;
+      if (id && affectedIds.includes(id)) resumeClients.add(id);
+      await Promise.all(Array.from(resumeClients, async (targetId) => {
+        if (!conversationsRef.current.some((item) => item.id === targetId)) return;
+        const loaded = await hydrateConversation(targetId);
+        if (targetId !== id) return;
+        if (loaded && selectedConversationIdRef.current === id) {
+          // 同步追加的后台轮次时保留当前输入区参数。
+          lastAppliedTurnRef.current = loaded.turns.at(-1)?.id ?? null;
+        }
+        if (!loaded && selectedConversationIdRef.current === id) {
+          setActiveConversation(null);
+          toast.error("读取最新会话失败，请刷新后重试");
+        }
+      }));
+    }
+  }, [hydrateConversation, refreshSummaries]);
+
+  const handleSaveFailure = useCallback(async (id: string, error: unknown) => {
+    const status = (error as ApiError)?.status;
+    toast.error(status === 404 ? "会话已删除，正在刷新列表" :
+      `保存生图历史失败：${error instanceof Error ? error.message : "未知错误"}，正在同步最新会话`);
+    try {
+      await refreshAffectedConversations([id]);
+      if (status !== 404 && conversationsRef.current.some((item) => item.id === id)) {
+        await hydrateConversation(id);
+      }
+    } catch {
+      toast.error("会话同步失败，请刷新后重试");
+    }
+  }, [hydrateConversation, refreshAffectedConversations]);
+
   const persistConversationDelta = useCallback(
     async (prev: ImageConversation | null, next: ImageConversation) => {
-      if (
-        prev &&
-        prev.id === next.id &&
-        prev.title === next.title &&
-        prev.model === next.model &&
-        prev.turns.length > 0
-      ) {
-        const prevById = new Map(prev.turns.map((turn) => [turn.id, turn]));
-        const nextIds = new Set(next.turns.map((turn) => turn.id));
-        const changedTurns = next.turns.filter((turn) => prevById.get(turn.id) !== turn);
-        const deletedTurnIds = prev.turns
-          .filter((turn) => !nextIds.has(turn.id))
-          .map((turn) => turn.id);
-        if (changedTurns.length === 0 && deletedTurnIds.length === 0) {
-          return;
-        }
-        if (changedTurns.length + deletedTurnIds.length < next.turns.length) {
-          try {
-            await patchImageConversationTurns(next.id, changedTurns, next.updatedAt, deletedTurnIds);
-            return;
-          } catch {
-            // 服务端不存在该会话或增量失败时自动回退全量保存
-          }
-        }
+      if (!prev) {
+        await saveImageConversation(next, { createOnly: true });
+        return;
       }
-      await saveImageConversation(next);
-    },
-    [],
+      if (prev.id !== next.id) throw new Error("会话 ID 不一致");
+      const prevById = new Map(prev.turns.map((turn) => [turn.id, turn]));
+      const nextIds = new Set(next.turns.map((turn) => turn.id));
+      const changedTurns = next.turns.filter((turn) => prevById.get(turn.id) !== turn).map((turn) => {
+        const snapshots = localExpirySnapshots.current;
+        if (!turn.images.some((image) => snapshots.has(image))) return turn;
+        const images = turn.images.map((image) => snapshots.get(image) ?? image);
+        return { ...turn, images, ...deriveTurnStatus({ ...turn, images }) };
+      });
+      const deletedTurnIds = prev.turns.filter((turn) => !nextIds.has(turn.id)).map((turn) => turn.id);
+      await patchImageConversationTurns(next.id, changedTurns, next.updatedAt, deletedTurnIds, {
+        model: prev.model !== next.model ? next.model : undefined,
+        allowCreateTurns: changedTurns.some((turn) => !prevById.has(turn.id)),
+      });
+    }, [],
   );
 
-  const persistConversation = async (conversation: ImageConversation) => {
-    const prev = hydratedConversationsRef.current.get(conversation.id) ?? null;
-    applyHydratedConversation(conversation);
+  const persistConversation = useCallback(async (conversation: ImageConversation, isNew = false): Promise<boolean> => {
+    const id = conversation.id;
+    const prev = hydratedConversationsRef.current.get(id) ?? null;
     try {
+      if (!prev && !isNew) {
+        throw new Error("会话正在重新加载");
+      }
+      // 保存完成前不发布待提交轮次，避免已有队列或自动轮询提前消费。
       await persistConversationDelta(prev, conversation);
+      if (prev && hydratedConversationsRef.current.get(id) !== prev) {
+        await refreshAffectedConversations([id]);
+        if (selectedConversationIdRef.current !== id) await hydrateConversation(id);
+      } else {
+        applyHydratedConversation(conversation);
+      }
+      return true;
     } catch (error) {
-      const message = error instanceof Error ? error.message : "未知错误";
-      toast.error(`保存生图历史失败：${message}`);
+      await handleSaveFailure(id, error);
+      return false;
     }
-  };
+  }, [applyHydratedConversation, handleSaveFailure, hydrateConversation, persistConversationDelta, refreshAffectedConversations]);
 
   const updateConversation = useCallback(
     async (
@@ -1337,25 +1428,13 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
       options: { persist?: boolean } = {},
     ) => {
       const current = hydratedConversationsRef.current.get(conversationId) ?? (await hydrateConversation(conversationId));
-      if (!current) {
-        return;
-      }
+      if (!current) return;
       const nextConversation = updater(current);
-      // 轮询没有产生变化时直接返回，避免每 2 秒重复保存整份会话
-      if (nextConversation === current) {
-        return;
-      }
-      applyHydratedConversation(nextConversation);
-      if (options.persist !== false) {
-        try {
-          await persistConversationDelta(current, nextConversation);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : "未知错误";
-          toast.error(`保存生图历史失败：${message}`);
-        }
-      }
+      if (nextConversation === current) return;
+      if (options.persist === false) applyHydratedConversation(nextConversation);
+      else await persistConversation(nextConversation);
     },
-    [applyHydratedConversation, hydrateConversation, persistConversationDelta],
+    [applyHydratedConversation, hydrateConversation, persistConversation],
   );
 
   useEffect(() => {
@@ -1405,7 +1484,6 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
   }, [imageModels, selectedConversationId]);
 
   // 切换会话时，用该会话最近一轮的参数回填输入区；新会话保持当前默认值
-  const lastAppliedTurnRef = useRef<string | null>(null);
   useEffect(() => {
     if (!selectedConversationId) {
       lastAppliedTurnRef.current = null;
@@ -1501,6 +1579,10 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
     // 先把会话从列表里摘掉，接口在后台跑；失败时把原文回填，避免主人干等
     const removedIndex = conversations.findIndex((item) => item.id === id);
     const removedSummary = removedIndex >= 0 ? conversations[removedIndex] : null;
+    if (removedSummary && removedSummary.stats.queued + removedSummary.stats.running > 0) {
+      toast.error("会话仍有排队或生成中的任务，请先停止排队或等待完成");
+      return;
+    }
     const nextConversations = sortImageConversations(
       conversations.filter((item) => item.id !== id),
       conversationSortByRef.current,
@@ -1529,7 +1611,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
       if (removedSummary) {
         const restored = [...conversationsRef.current];
         restored.splice(Math.min(removedIndex, restored.length), 0, removedSummary);
-        const sorted = sortImageConversations(restored);
+        const sorted = sortImageConversations(restored, conversationSortByRef.current);
         conversationsRef.current = sorted;
         setConversations(sorted);
       }
@@ -1577,7 +1659,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
       updatedAt: new Date().toISOString(),
       turns,
     };
-    await persistConversation(nextConversation);
+    if (!await persistConversation(nextConversation)) return;
     if (removedSources.length > 0) {
       await deleteCachedImageSources(removedSources);
     }
@@ -1613,7 +1695,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
         }),
       };
 
-      await persistConversation(nextConversation);
+      if (!await persistConversation(nextConversation)) return;
       const source = targetImage.url;
       if (source) {
         await deleteCachedImageSources([source]);
@@ -1897,16 +1979,30 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
       return {
         id: imageId,
         taskId: imageId,
+        submissionSource: "client" as const,
         batchId,
         status: "loading" as const,
         taskStatus: "queued" as const,
       };
     });
 
+  const canPoll = useCallback((id: string) => {
+    const cached = hydratedConversationsRef.current.get(id);
+    if (loadCancelledRef.current || !cached) return false;
+    const summary = conversationsRef.current.find((item) => item.id === id);
+    if (!summary) return false;
+    // 暂停后台同步后，用户主动新增的客户端任务仍可接管队列。
+    if (pausedQueues.current.has(id)) {
+      if (!shouldAutoPollConversation(summary, null, cached)) return false;
+      pausedQueues.current.delete(id);
+    }
+    return shouldAutoPollConversation(summary, selectedConversationIdRef.current, cached);
+  }, []);
+
   const runConversationQueue = useCallback(
     async (conversationId: string) => {
       // 同一会话只跑一个驱动循环；循环内部会持续吸收新加入的轮次
-      if (activeConversationQueueIds.has(conversationId)) {
+      if (activeConversationQueueIds.has(conversationId) || !canPoll(conversationId)) {
         return;
       }
 
@@ -1929,7 +2025,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
         if (taskMap.size === 0) {
           return;
         }
-        const current = hydratedConversationsRef.current.get(conversationId) ?? (await hydrateConversation(conversationId));
+        const current = hydratedConversationsRef.current.get(conversationId);
         if (!current) {
           return;
         }
@@ -1937,6 +2033,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
         let needsPersist = false;
         const turns = current.turns.map((turn) => {
           let turnChanged = false;
+          let clientChanged = false;
           const images = turn.images.map((image) => {
             // 停止操作可能比先发出的轮询更早返回，不能把已终止的图片改回排队。
             if (image.removed || image.status !== "loading") {
@@ -1953,8 +2050,11 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
             if (!isUiChange) {
               return image;
             }
-            if (isDurableChange) {
-              needsPersist = true;
+            if (image.submissionSource !== "server") {
+              clientChanged = true;
+              if (isDurableChange) {
+                needsPersist = true;
+              }
             }
             turnChanged = true;
             return nextImage;
@@ -1964,7 +2064,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
           }
           conversationChanged = true;
           const derived = deriveTurnStatus({ ...turn, images });
-          if (derived.status !== turn.status || derived.error !== turn.error) {
+          if (clientChanged && (derived.status !== turn.status || derived.error !== turn.error)) {
             needsPersist = true;
           }
           return {
@@ -1986,14 +2086,13 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
           try {
             await persistConversationDelta(current, nextConversation);
           } catch (error) {
-            const message = error instanceof Error ? error.message : "未知错误";
-            toast.error(`保存生图历史失败：${message}`);
+            await handleSaveFailure(conversationId, error);
           }
         }
       };
 
-      const markImagesFailed = async (taskIds: string[], message: string, errorCode?: string) => {
-        if (taskIds.length === 0) {
+      const markImagesFailed = async (taskIds: string[], message: string, errorCode?: string, localOnly = false) => {
+        if (taskIds.length === 0 || !hydratedConversationsRef.current.has(conversationId)) {
           return;
         }
         await updateConversation(conversationId, (current) => {
@@ -2005,7 +2104,9 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
                 return image;
               }
               turnChanged = true;
-              return { ...image, status: "error" as const, error: message, errorCode };
+              const failed = { ...image, status: "error" as const, taskStatus: undefined, error: message, errorCode };
+              if (localOnly) localExpirySnapshots.current.set(failed, image);
+              return failed;
             });
             if (!turnChanged) {
               return turn;
@@ -2018,17 +2119,17 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
             updatedAt: new Date().toISOString(),
             turns,
           };
-        });
+        }, { persist: !localOnly });
       };
 
       const submitPendingBatch = async (missingTaskIds?: string[]) => {
         // 每次都按最新会话重新计算待提交轮次，循环期间新加入的轮次会被一并提交
-        const turns = collectPendingTurns(hydratedConversationsRef.current.get(conversationId) ?? snapshot);
+        const turns = collectPendingTurns(hydratedConversationsRef.current.get(conversationId) ?? null);
         const items: ImageBatchTaskItem[] = [];
         for (const turn of turns) {
           const images = turn.images.filter(
             (image) =>
-              !image.removed &&
+              image.submissionSource !== "server" && !image.removed &&
               image.status === "loading" &&
               (!missingTaskIds || (image.taskId ? missingTaskIds.includes(image.taskId) : false)),
           );
@@ -2070,10 +2171,11 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
           const chunk = items.slice(start, start + batchSize);
           // 停止期间暂缓后续分片，仍需提交的任务由下一轮 missing_ids 补交。
           if (actionLocksRef.current.has("cancel:" + conversationId)) return;
-          const latest = hydratedConversationsRef.current.get(conversationId) ?? snapshot;
+          const latest = hydratedConversationsRef.current.get(conversationId);
+          if (!latest || !canPoll(conversationId)) return;
           const stillLoading = new Set(
             latest.turns.flatMap((turn) =>
-              turn.images.filter((image) => image.status === "loading").map((image) => image.taskId || image.id),
+              turn.images.filter((image) => image.submissionSource !== "server" && image.status === "loading").map((image) => image.taskId || image.id),
             ),
           );
           const pendingChunk = chunk.filter((item) => stillLoading.has(item.client_task_id));
@@ -2100,7 +2202,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
         let pollErrorNotified = false;
         await submitPendingBatch();
 
-        while (true) {
+        while (canPoll(conversationId)) {
           // 每轮重新读取会话，循环期间新提交的轮次最迟在一个轮询周期内被接上
           const pendingTurns = collectPendingTurns(
             hydratedConversationsRef.current.get(conversationId) ?? null,
@@ -2110,7 +2212,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
           }
           // 还在 loading 却没有 taskId，说明尚未提交，先补提交再轮询
           const hasUnsubmitted = pendingTurns.some((turn) =>
-            turn.images.some((image) => image.status === "loading" && !image.taskId),
+            turn.images.some((image) => image.submissionSource !== "server" && image.status === "loading" && !image.taskId),
           );
           if (hasUnsubmitted) {
             await submitPendingBatch();
@@ -2139,15 +2241,22 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
               ? TASK_POLL_HIDDEN_INTERVAL_MS
               : TASK_POLL_INTERVAL_MS;
           await sleepWithVisibility(waitMs);
+          if (!canPoll(conversationId)) break;
           try {
             const taskList = await fetchImageTasks(loadingTaskIds);
+            if (!canPoll(conversationId)) break;
             consecutiveErrors = 0;
             pollErrorNotified = false;
             if (taskList.items.length > 0) {
               await applyTasks(taskList.items);
             }
             if (taskList.missing_ids.length > 0) {
-              await submitPendingBatch(taskList.missing_ids);
+              const missing = new Set(taskList.missing_ids);
+              const expired = pollTurns.flatMap((turn) => turn.images.flatMap((image) =>
+                image.submissionSource === "server" && image.taskId && missing.has(image.taskId) ? [image.taskId] : [],
+              ));
+              await markImagesFailed(expired, "任务记录已过期或丢失，未自动重试", undefined, true);
+              if (expired.length < missing.size) await submitPendingBatch(taskList.missing_ids);
             }
           } catch (pollError) {
             consecutiveErrors += 1;
@@ -2162,39 +2271,32 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
         }
 
       } catch (error) {
-        const message = error instanceof Error ? error.message : "生成图片失败";
-        await updateConversation(conversationId, (current) => {
-          const conversation = current ?? snapshot;
-          return {
-            ...conversation,
-            updatedAt: new Date().toISOString(),
-            turns: conversation.turns.map((turn) => {
-              const images = turn.images.map((image) =>
-                image.status === "loading" ? { ...image, status: "error" as const, error: message } : image,
-              );
-              const derived = deriveTurnStatus({ ...turn, images });
-              return { ...turn, ...derived, images };
-            }),
-          };
-        });
-        toast.error(message);
+        const current = hydratedConversationsRef.current.get(conversationId);
+        if (!current || loadCancelledRef.current) return;
+        const loading = collectPendingTurns(current).flatMap((turn) =>
+          turn.images.filter((image) => !image.removed && image.status === "loading"),
+        );
+        const clientIds = loading.filter((image) => image.submissionSource !== "server")
+          .map((image) => image.taskId || image.id);
+        if (clientIds.length < loading.length) {
+          pausedQueues.current.add(conversationId);
+          toast.message("部分后台任务状态同步暂时中断，刷新后可继续同步");
+        }
+        if (clientIds.length) {
+          const message = error instanceof Error ? error.message : "生成图片失败";
+          await markImagesFailed(clientIds, message);
+          toast.error(message);
+        }
       } finally {
         activeConversationQueueIds.delete(conversationId);
-        for (const summary of conversationsRef.current) {
-          if (
-            !activeConversationQueueIds.has(summary.id) &&
-            summary.stats.queued + summary.stats.running > 0
-          ) {
-            void hydrateConversation(summary.id).then((conversation) => {
-              if (conversation) {
-                void runConversationQueue(summary.id);
-              }
-            });
-          }
+        // 只接住退出期间刚加入本会话的任务，其他会话由列表变化驱动。
+        const latest = hydratedConversationsRef.current.get(conversationId);
+        if (latest && latest !== snapshot && canPoll(conversationId) && collectPendingTurns(latest).length) {
+          void runConversationQueue(conversationId);
         }
       }
     },
-    [applyHydratedConversation, hydrateConversation, persistConversationDelta, updateConversation],
+    [applyHydratedConversation, canPoll, handleSaveFailure, persistConversationDelta, updateConversation],
   );
 
   const handleRegenerateTurn = useCallback(
@@ -2237,14 +2339,14 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
         };
 
         setSelectedConversationId(conversationId);
-        await persistConversation(nextConversation);
+        if (!await persistConversation(nextConversation)) return;
         void runConversationQueue(conversationId);
         toast.success("已加入重新生成队列");
       } finally {
         actionLocksRef.current.delete(lockKey);
       }
     },
-    [runConversationQueue],
+    [persistConversation, runConversationQueue],
   );
 
   const handleBatchRegenerate = useCallback(
@@ -2300,14 +2402,14 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
         const btn = scrollToLatestBtnRef.current;
         if (btn) btn.style.display = "none";
         setSelectedConversationId(conversationId);
-        await persistConversation(nextConversation);
+        if (!await persistConversation(nextConversation)) return;
         void runConversationQueue(conversationId);
         toast.success(`已加入 ${nextTurns.length} 个重新生成任务`);
       } finally {
         actionLocksRef.current.delete(lockKey);
       }
     },
-    [runConversationQueue],
+    [persistConversation, runConversationQueue],
   );
 
   // 批量重生成收藏图：每个轮次按收藏张数补出新任务，原图保留
@@ -2367,14 +2469,14 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
         const btn = scrollToLatestBtnRef.current;
         if (btn) btn.style.display = "none";
         setSelectedConversationId(conversationId);
-        await persistConversation(nextConversation);
+        if (!await persistConversation(nextConversation)) return;
         void runConversationQueue(conversationId);
         toast.success(`已加入 ${nextTurns.length} 个收藏图重新生成任务`);
       } finally {
         actionLocksRef.current.delete(lockKey);
       }
     },
-    [favoriteUrls, runConversationQueue],
+    [favoriteUrls, persistConversation, runConversationQueue],
   );
 
   const handleRetryEdited = useCallback(
@@ -2470,13 +2572,13 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
         );
         return true;
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : "保存替换后的任务失败");
+        await handleSaveFailure(conversationId, error);
         return false;
       } finally {
         actionLocksRef.current.delete(lockKey);
       }
     },
-    [applyHydratedConversation, favoriteUrls, runConversationQueue],
+    [applyHydratedConversation, favoriteUrls, handleSaveFailure, runConversationQueue],
   );
 
   // 批量重跑失败图：只把 status=error 的单张结果换成 loading，成功的结果不动
@@ -2511,7 +2613,10 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
               replacedUrls.push(image.url);
             }
             const nextImageId = `${turn.id}-${createId()}`;
-            return { id: nextImageId, taskId: nextImageId, batchId: now, status: "loading" as const, taskStatus: "queued" as const };
+            return {
+              id: nextImageId, taskId: nextImageId, submissionSource: "client" as const,
+              batchId: now, status: "loading" as const, taskStatus: "queued" as const,
+            };
           });
           if (!changed) {
             return turn;
@@ -2526,7 +2631,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
         shouldStickToBottomRef.current = true;
         const btn = scrollToLatestBtnRef.current;
         if (btn) btn.style.display = "none";
-        await persistConversation({ ...conversation, updatedAt: now, turns });
+        if (!await persistConversation({ ...conversation, updatedAt: now, turns })) return;
         await deleteCachedImageSources(replacedUrls);
         void runConversationQueue(conversationId);
         toast.success(`已重新提交 ${replacedCount} 张失败图片`);
@@ -2544,11 +2649,13 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
       const conversation = hydratedConversationsRef.current.get(conversationId);
       if (!conversation) return;
       const ids = new Set<string>();
+      const serverIds = new Set<string>();
       for (const turn of conversation.turns) {
         if (turn.resultsDeleted) continue;
         for (const image of turn.images) {
           if (!image.removed && image.status === "loading" && loadingState(turn, image) === "queued") {
             ids.add(image.taskId || image.id);
+            if (image.submissionSource === "server") serverIds.add(image.taskId || image.id);
           }
         }
       }
@@ -2561,7 +2668,9 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
         if (submitting) await submitting.catch(() => undefined);
         const result = await cancelImageTasks([...ids]);
         window.dispatchEvent(new Event("image-active-tasks-changed"));
-        const stopped = new Set([...result.cancelled_ids, ...result.missing_ids]);
+        const missingServer = result.missing_ids.some((id) => serverIds.has(id));
+        const stopped = new Set([...result.cancelled_ids, ...result.missing_ids.filter((id) => !serverIds.has(id))]);
+        if (missingServer) toast.message("部分后台任务未找到，停止结果以服务端状态为准");
         let count = 0;
         if (stopped.size && hydratedConversationsRef.current.has(conversationId)) {
           await updateConversation(conversationId, (current) => {
@@ -2576,7 +2685,8 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
                 changed = true;
                 count++;
                 return {
-                  id: image.id, batchId: image.batchId, status: "error" as const,
+                  id: image.id, batchId: image.batchId, submissionSource: image.submissionSource, status: "error" as const,
+                  taskId: image.submissionSource === "server" ? image.taskId : undefined,
                   error: "用户终止", errorCode: "cancelled",
                 };
               });
@@ -2588,8 +2698,11 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
         }
         if (count || result.cancelled) {
           showImageAction(`已停止 ${Math.max(count, result.cancelled)} 个排队任务，生成中的任务不受影响`);
-        } else {
+        } else if (!missingServer) {
           toast.message("没有仍在排队的任务，生成中的任务会继续完成");
+        }
+        if (missingServer) {
+          await refreshAffectedConversations([conversationId]);
         }
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "停止排队失败");
@@ -2602,7 +2715,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
         });
       }
     },
-    [updateConversation],
+    [refreshAffectedConversations, updateConversation],
   );
 
   const handleRetryImage = useCallback(
@@ -2639,6 +2752,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
                 ? {
                     id: retryImageId,
                     taskId: retryImageId,
+                    submissionSource: "client" as const,
                     taskStatus: "queued" as const,
                     batchId: now,
                     status: "loading" as const,
@@ -2655,14 +2769,14 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
         };
 
         setSelectedConversationId(conversationId);
-        await persistConversation(nextConversation);
+        if (!await persistConversation(nextConversation)) return;
         await deleteCachedImageSources([replacedImage?.url]);
         void runConversationQueue(conversationId);
       } finally {
         actionLocksRef.current.delete(lockKey);
       }
     },
-    [runConversationQueue],
+    [persistConversation, runConversationQueue],
   );
 
   const handleDismissErrors = useCallback(
@@ -2691,19 +2805,44 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
   );
 
   useEffect(() => {
+    // 选中会话的正文由选中效果加载，后台只接管已有本地待提交图片的缓存。
     for (const summary of conversations) {
-      if (
-        !activeConversationQueueIds.has(summary.id) &&
-        summary.stats.queued + summary.stats.running > 0
-      ) {
-        void hydrateConversation(summary.id).then((conversation) => {
-          if (conversation) {
-            void runConversationQueue(summary.id);
-          }
-        });
-      }
+      if (canPoll(summary.id)) void runConversationQueue(summary.id);
     }
-  }, [conversations, runConversationQueue, hydrateConversation]);
+  }, [activeConversation, conversations, selectedConversationId, canPoll, runConversationQueue]);
+
+  const hasBackgroundTasks = conversations.some((summary) =>
+    summary.stats.queued + summary.stats.running > 0 &&
+    !shouldAutoPollConversation(summary, selectedConversationId, hydratedConversationsRef.current.get(summary.id)),
+  );
+  useEffect(() => {
+    if (!hasBackgroundTasks) return;
+    let disposed = false;
+    let pending = false;
+    let timer: number;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      if (!disposed && !pending) timer = window.setTimeout(tick, document.hidden ? 20000 : 8000);
+    };
+    const tick = async () => {
+      pending = true;
+      try {
+        await refreshSummaries();
+      } catch {
+        // 保留上次摘要，等待下一次低频同步。
+      } finally {
+        pending = false;
+        schedule();
+      }
+    };
+    schedule();
+    document.addEventListener("visibilitychange", schedule);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", schedule);
+    };
+  }, [hasBackgroundTasks, refreshSummaries]);
 
   const executeBatch = async (batch: PendingBatch) => {
     if (batchExecutingRef.current) {
@@ -2744,8 +2883,11 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
           status: "queued",
         };
       });
-      const targetConversation =
-        hydratedConversationsRef.current.get(batch.conversationId) ?? batch.targetConversation;
+      const targetConversation = hydratedConversationsRef.current.get(batch.conversationId);
+      if (batch.targetConversation && !targetConversation) {
+        toast.error("会话已变更，请重新选择后提交");
+        return;
+      }
       const baseConversation: ImageConversation = targetConversation
         ? {
             ...targetConversation,
@@ -2762,10 +2904,9 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
             turns: draftTurns,
           };
 
+      if (!await persistConversation(baseConversation, !targetConversation)) return;
       finishSubmission(batch.conversationId, batch);
       setPendingBatch(null);
-
-      await persistConversation(baseConversation);
       void runConversationQueue(batch.conversationId);
       toast.success(`已拆分为 ${batch.prompts.length} 个任务，共 ${batch.prompts.length * batch.count} 张图`);
     } finally {
@@ -2847,6 +2988,13 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
       }
     }
 
+    if (targetConversation) {
+      targetConversation = hydratedConversationsRef.current.get(targetConversation.id) ?? null;
+      if (!targetConversation) {
+        toast.error("会话已变更，请重新选择后提交");
+        return;
+      }
+    }
     const now = new Date().toISOString();
     const conversationId = targetConversation?.id ?? createId();
     const turnId = createId();
@@ -2884,9 +3032,8 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
           turns: [draftTurn],
       };
 
+    if (!await persistConversation(baseConversation, !targetConversation)) return;
     finishSubmission(conversationId, submission);
-
-    await persistConversation(baseConversation);
     void runConversationQueue(conversationId);
 
     const targetStats = getImageConversationStats(baseConversation);
@@ -2897,6 +3044,14 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
     } else {
       toast.success("已发送到当前对话");
     }
+  };
+
+  const jumpToConversation = (conversationId: string, turnId: string) => {
+    sourceTarget.current = { conversationId, turnId, imageKey: "" };
+    setFilter("all");
+    setKeepFromTurnId(turnId);
+    if (selectedConversationId === conversationId) setJumpRevision((v) => v + 1);
+    else setSelectedConversationId(conversationId);
   };
 
   const title = selectedConversation?.title || conversations.find((item) => item.id === selectedConversationId)?.title || "新对话";
@@ -2928,6 +3083,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
             sortBy={conversationSortBy}
             onSortByChange={changeConversationSortBy}
             onCreateDraft={handleCreateDraft}
+            onOpenPromptTasks={isAdmin ? () => setIsPromptTaskOpen(true) : undefined}
             onOpenFailureManager={() => setIsFailureManagerOpen(true)}
             onSelectConversation={setSelectedConversationId}
             onDeleteConversation={openDeleteConversationConfirm}
@@ -2951,6 +3107,10 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
                   handleCreateDraft();
                   setIsHistoryOpen(false);
                 }}
+                onOpenPromptTasks={isAdmin ? () => {
+                  setIsHistoryOpen(false);
+                  setIsPromptTaskOpen(true);
+                } : undefined}
                 onOpenFailureManager={() => {
                   setIsHistoryOpen(false);
                   setIsFailureManagerOpen(true);
@@ -2968,43 +3128,33 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
           </DialogContent>
         </Dialog>
 
+        {isAdmin && (
+          <PromptTaskDialog
+            open={isPromptTaskOpen}
+            onOpenChange={setIsPromptTaskOpen}
+            conversations={conversations}
+            imageModels={imageModels}
+            defaultModel={imageModel}
+            defaultRatio={imageRatio}
+            defaultTier={imageTier}
+            defaultWidth={imageWidth}
+            defaultHeight={imageHeight}
+            defaultQuality={imageQuality}
+            defaultCount={parsedCount}
+            activeTaskCount={activeTaskCount}
+            formatTime={formatConversationTime}
+            onExecuted={refreshAffectedConversations}
+            onJumpToConversation={jumpToConversation}
+          />
+        )}
+
         <FailureManagerDialog
           open={isFailureManagerOpen}
           onOpenChange={setIsFailureManagerOpen}
           hasActiveTasks={activeTaskCount > 0}
           formatTime={formatConversationTime}
-          onJumpToTurn={(conversationId, turnId) => {
-            sourceTarget.current = { conversationId, turnId, imageKey: "" };
-            setFilter("all");
-            setKeepFromTurnId(turnId);
-            if (selectedConversationId === conversationId) {
-              setJumpRevision((v) => v + 1);
-            } else {
-              setSelectedConversationId(conversationId);
-            }
-          }}
-          onCleanedConversations={async (affectedIds) => {
-            for (const id of affectedIds) {
-              hydratedConversationsRef.current.delete(id);
-              hydratingConversationsRef.current.delete(id);
-            }
-            const refreshed = await listImageConversations();
-            const merged = sortImageConversations(
-              refreshed.map((item) => {
-                const cached = hydratedConversationsRef.current.get(item.id);
-                return cached ? summaryFromConversation(cached, item) : item;
-              }),
-            );
-            conversationsRef.current = merged;
-            setConversations(merged);
-            const activeId = selectedConversationIdRef.current;
-            if (activeId && affectedIds.includes(activeId)) {
-              const reloaded = await hydrateConversation(activeId);
-              if (reloaded && selectedConversationIdRef.current === activeId) {
-                setActiveConversation(reloaded);
-              }
-            }
-          }}
+          onJumpToTurn={jumpToConversation}
+          onCleanedConversations={refreshAffectedConversations}
         />
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">

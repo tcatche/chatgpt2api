@@ -406,11 +406,11 @@ const ImageTurnCard = memo(function ImageTurnCard({
               </div>
             ) : null}
 
-            <div className={cn("grid items-start gap-4 sm:gap-5",
-              turn.images.length === 1 ? "max-w-[380px] grid-cols-1" :
-              turn.images.length === 2 ? "grid-cols-2" :
-              turn.images.length === 3 ? "grid-cols-2 sm:grid-cols-3" :
-              "grid-cols-2 md:grid-cols-3 xl:grid-cols-4"
+            <div className={cn("grid items-start gap-3 sm:gap-4",
+              turn.images.length === 1 ? "max-w-[240px] grid-cols-1" :
+              turn.images.length === 2 ? "max-w-[496px] grid-cols-2" :
+              turn.images.length === 3 ? "max-w-[752px] grid-cols-2 sm:grid-cols-3" :
+              "max-w-[1008px] grid-cols-2 sm:grid-cols-3 xl:grid-cols-4"
             )}>
               {turn.images.map((image, index) => {
                 const imageSrc = image.status === "success" ? getStoredImageSrc(image) : "";

@@ -3,17 +3,19 @@ from __future__ import annotations
 import json
 import mimetypes
 import queue
+import sqlite3
 import threading
 import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from fastapi import HTTPException
 
 from services.config import DATA_DIR, config
 from services.content_filter import check_request, request_text
+from services.image_conversation_service import ImageConversationService, image_conversation_service
 from services.image_errors import image_error_code
 from services.image_sqlite_store import ImageSQLiteStore, get_image_sqlite_store, is_sqlite_image_store
 from services.image_storage_service import image_storage_service
@@ -130,6 +132,15 @@ def _public_task(task: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
+LINK_FIELDS = ("local_conversation_id", "turn_id", "image_id", "execution_id")
+
+
+class BatchDraft(NamedTuple):
+    key: str
+    task: dict[str, Any]
+    payload: dict[str, Any]
+
+
 class ImageTaskService:
     def __init__(
         self,
@@ -139,13 +150,15 @@ class ImageTaskService:
         edit_handler: Callable[[dict[str, Any]], dict[str, Any]] = openai_v1_image_edit.handle,
         retention_days_getter: Callable[[], int] | None = None,
         sqlite_store: ImageSQLiteStore | None = None,
+        conversation_service: ImageConversationService | None = None,
     ):
         self.path = path
         self.generation_handler = generation_handler
         self.edit_handler = edit_handler
         self.retention_days_getter = retention_days_getter or (lambda: config.image_retention_days)
         self._sqlite = sqlite_store
-        self._lock = threading.RLock()
+        self._conversations = conversation_service
+        self._lock = conversation_service._lock if conversation_service and not sqlite_store else threading.RLock()
         self._tasks: dict[str, dict[str, Any]] = {}
         self._last_cleanup_ts = 0.0
         self._queue: queue.Queue[tuple[str, str, dict[str, Any], dict[str, object], str]] = queue.Queue()
@@ -159,6 +172,8 @@ class ImageTaskService:
                 self._cleanup_locked()
             else:
                 self._tasks = self._load_locked()
+                if self._conversations:
+                    self._conversations._tasks = self._tasks
                 changed = self._recover_unfinished_locked()
                 changed = self._cleanup_locked() or changed
                 if changed:
@@ -212,82 +227,22 @@ class ImageTaskService:
         }
         return self._submit(identity, client_task_id=client_task_id, mode="edit", payload=payload)
 
-    def submit_batch(
-        self,
-        identity: dict[str, object],
-        *,
-        items: list[dict[str, Any]],
-        base_url: str = "",
-    ) -> list[dict[str, Any]]:
-        """批量登记任务；参考图只存路径，执行时再读取，内容审核也放到执行阶段。
-
-        SQLite 模式下先在单事务内全部落库为 queued，提交后再把实际新增的任务入队，避免 worker 竞态；
-        JSON 模式下整批只写一次任务表，避免 N 个任务触发 N 次全量写盘。
-        """
-        if self._sqlite is not None:
-            owner = _owner_id(identity)
-            now = _now_iso()
-            now_ts = time.time()
-            prepared: list[tuple[str, str, dict[str, Any], dict[str, Any], str]] = []
-            for item in items:
-                task_id = _clean(item.get("client_task_id"))
-                if not task_id:
-                    raise ValueError("client_task_id is required")
-                mode = "edit" if item.get("mode") == "edit" else "generate"
-                model = _clean(item.get("model"), config.default_image_model)
-                payload: dict[str, Any] = {
-                    "prompt": item.get("prompt") or "",
-                    "model": model,
-                    "n": 1,
-                    "size": item.get("size"),
-                    "quality": item.get("quality") or "auto",
-                    "response_format": "url",
-                    "base_url": base_url,
-                    "review": True,
-                }
-                if mode == "edit":
-                    payload["images"] = []
-                    payload["mask"] = []
-                    payload["image_paths"] = list(item.get("reference_paths") or [])
-                    payload["mask_paths"] = list(item.get("mask_paths") or [])
-                task = {
-                    "id": task_id,
-                    "owner_id": owner,
-                    "status": TASK_STATUS_QUEUED,
-                    "mode": mode,
-                    "model": model,
-                    "size": _clean(payload.get("size")),
-                    "quality": _clean(payload.get("quality"), "auto"),
-                    "created_at": now,
-                    "updated_at": now,
-                    "created_ts": now_ts,
-                    "updated_ts": now_ts,
-                }
-                prepared.append((_task_key(owner, task_id), mode, payload, task, model))
-
-            with self._lock:
-                self._cleanup_locked()
-                outcomes = self._sqlite.insert_tasks_batch_if_absent([entry[3] for entry in prepared])
-                to_enqueue: list[tuple[str, str, dict[str, Any], dict[str, object], str]] = []
-                results: list[dict[str, Any]] = []
-                for (key, mode, payload, _draft, model), (inserted, stored_task) in zip(prepared, outcomes):
-                    if inserted:
-                        self._tasks[key] = stored_task
-                        to_enqueue.append((key, mode, payload, dict(identity), model))
-                        results.append(_public_task(stored_task))
-                    else:
-                        active = self._tasks.get(key)
-                        results.append(_public_task(active if active is not None else stored_task))
-            for job in to_enqueue:
-                self._enqueue(*job)
-            return results
-
-        results = []
+    @staticmethod
+    def prepare_batch(identity: dict[str, object], items: list[dict[str, Any]], base_url: str) -> list[BatchDraft]:
+        """仅构造草稿，参考图和内容审核由 worker 处理。"""
+        owner = _owner_id(identity)
+        now = _now_iso()
+        now_ts = time.time()
+        prepared: list[BatchDraft] = []
         for item in items:
+            task_id = _clean(item.get("client_task_id"))
+            if not task_id:
+                raise ValueError("client_task_id is required")
             mode = "edit" if item.get("mode") == "edit" else "generate"
-            payload = {
+            model = _clean(item.get("model"), config.default_image_model)
+            payload: dict[str, Any] = {
                 "prompt": item.get("prompt") or "",
-                "model": item.get("model") or config.default_image_model,
+                "model": model,
                 "n": 1,
                 "size": item.get("size"),
                 "quality": item.get("quality") or "auto",
@@ -300,17 +255,81 @@ class ImageTaskService:
                 payload["mask"] = []
                 payload["image_paths"] = list(item.get("reference_paths") or [])
                 payload["mask_paths"] = list(item.get("mask_paths") or [])
-            results.append(self._submit(
-                identity,
-                client_task_id=str(item.get("client_task_id") or ""),
-                mode=mode,
-                payload=payload,
-                persist=False,
-            ))
-        if results:
-            with self._lock:
-                self._save_locked()
+            task = {
+                "id": task_id,
+                "owner_id": owner,
+                "status": TASK_STATUS_QUEUED,
+                "mode": mode,
+                "model": model,
+                "size": _clean(payload.get("size")),
+                "quality": _clean(payload.get("quality"), "auto"),
+                "created_at": now,
+                "updated_at": now,
+                "created_ts": now_ts,
+                "updated_ts": now_ts,
+            }
+            task.update({field: item[field] for field in LINK_FIELDS if item.get(field)})
+            prepared.append(BatchDraft(_task_key(owner, task_id), task, payload))
+        return prepared
+
+    def register_batch_locked(
+        self, drafts: list[BatchDraft], conn: sqlite3.Connection | None = None,
+    ) -> list[tuple[bool, dict[str, Any]]]:
+        if self._sqlite is not None:
+            return self._sqlite.insert_tasks_batch_if_absent([d.task for d in drafts], conn=conn)
+        outcomes = []
+        for draft in drafts:
+            existing = self._tasks.get(draft.key)
+            outcomes.append((existing is None, existing or draft.task))
+            self._tasks.setdefault(draft.key, draft.task)
+        if drafts:
+            self._save_locked()
+        return outcomes
+
+    def enqueue_batch_locked(
+        self, identity: dict[str, object], drafts: list[BatchDraft], outcomes: list[tuple[bool, dict[str, Any]]],
+    ) -> list[dict[str, Any]]:
+        """持锁且在事务提交后调用，保证入队顺序和内存可见性一致。"""
+        jobs = []
+        results = []
+        for draft, (inserted, task) in zip(drafts, outcomes):
+            if inserted:
+                self._tasks[draft.key] = task
+                jobs.append((draft.key, task["mode"], draft.payload, dict(identity), task["model"]))
+            results.append(_public_task(self._tasks.get(draft.key, task)))
+        for index, job in enumerate(jobs):
+            try:
+                self._enqueue(*job)
+            except Exception:
+                now, now_ts = _now_iso(), time.time()
+                self._finish_batch_locked([
+                    {**self._tasks[key], "status": TASK_STATUS_ERROR, "error": "图片任务入队失败，已中断",
+                     "data": [], "updated_at": now, "updated_ts": now_ts}
+                    for key, *_ in jobs[index:]
+                ])
+                raise
         return results
+
+    def _finish_batch_locked(self, tasks: list[dict[str, Any]]) -> None:
+        if self._sqlite is not None:
+            self._sqlite.cancel_tasks_batch(tasks)
+            for task in tasks:
+                self._tasks.pop(_task_key(task["owner_id"], task["id"]), None)
+        else:
+            for task in tasks:
+                self._tasks[_task_key(task["owner_id"], task["id"])] = task
+            self._save_locked()
+            if self._conversations:
+                self._conversations.sync_terminal_tasks(tasks)
+
+    def submit_batch(
+        self, identity: dict[str, object], *, items: list[dict[str, Any]], base_url: str = "",
+    ) -> list[dict[str, Any]]:
+        drafts = self.prepare_batch(identity, items, base_url)
+        with self._lock:
+            self._cleanup_locked()
+            outcomes = self.register_batch_locked(drafts)
+            return self.enqueue_batch_locked(identity, drafts, outcomes)
 
     def get_active_summary(self, identity: dict[str, object]) -> dict[str, int]:
         """纯内存统计当前用户排队中与运行中的生图任务数，供顶栏全局状态使用。"""
@@ -399,8 +418,7 @@ class ImageTaskService:
                 ]
                 if miss_in_mem:
                     db_lookup = self._sqlite.get_tasks_by_ids(owner, miss_in_mem)
-            to_cancel_db: list[dict[str, Any]] = []
-            cancelled_keys: list[str] = []
+            to_cancel: list[dict[str, Any]] = []
             for task_id in task_ids:
                 key = _task_key(owner, task_id)
                 task = self._tasks.get(key) or db_lookup.get(task_id)
@@ -422,20 +440,11 @@ class ImageTaskService:
                     "updated_at": now,
                     "updated_ts": now_ts,
                 }
-                if self._sqlite is not None:
-                    to_cancel_db.append(updated_task)
-                    cancelled_keys.append(key)
-                else:
-                    task.update(updated_task)
+                to_cancel.append(updated_task)
                 cancelled += 1
                 cancelled_ids.append(task_id)
-            if cancelled:
-                if self._sqlite is not None:
-                    self._sqlite.cancel_tasks_batch(to_cancel_db)
-                    for key in cancelled_keys:
-                        self._tasks.pop(key, None)
-                else:
-                    self._save_locked()
+            if to_cancel:
+                self._finish_batch_locked(to_cancel)
         return {
             "cancelled": cancelled,
             "skipped": skipped,
@@ -622,7 +631,8 @@ class ImageTaskService:
             with self._lock:
                 if self._task_is_cancelled(key):
                     return
-                self._update_task(key, status=TASK_STATUS_SUCCESS, data=data, usage=usage, error="", duration_ms=duration_ms)
+                self._update_task(key, status=TASK_STATUS_SUCCESS, data=data, usage=usage, error="",
+                                  duration_ms=duration_ms, conversation_id=result.get("conversation_id"))
             self._log_call(
                 identity,
                 mode,
@@ -721,6 +731,8 @@ class ImageTaskService:
                     return
                 task.update(next_task)
                 self._save_locked()
+                if self._conversations and task["status"] in TERMINAL_STATUSES:
+                    self._conversations.sync_terminal_tasks([task])
                 return
             task.update(next_task)
 
@@ -760,6 +772,7 @@ class ImageTaskService:
                 "started_ts": item.get("started_ts"),
                 "duration_ms": item.get("duration_ms"),
             }
+            task.update({field: item[field] for field in LINK_FIELDS if item.get(field)})
             data = item.get("data")
             if isinstance(data, list):
                 task["data"] = data
@@ -788,7 +801,7 @@ class ImageTaskService:
         tmp_path.replace(self.path)
 
     def _recover_unfinished_locked(self) -> bool:
-        changed = False
+        changed = []
         now_iso = _now_iso()
         now_ts = time.time()
         for task in self._tasks.values():
@@ -797,8 +810,10 @@ class ImageTaskService:
                 task["error"] = "服务已重启，未完成的图片任务已中断"
                 task["updated_at"] = now_iso
                 task["updated_ts"] = now_ts
-                changed = True
-        return changed
+                changed.append(task)
+        if self._conversations:
+            self._conversations.sync_terminal_tasks(changed)
+        return bool(changed)
 
     def _cleanup_locked(self) -> bool:
         # 轮询、提交都会调用这里，按最小间隔节流，避免每次请求都扫全库
@@ -833,7 +848,8 @@ def _create_default_task_service() -> ImageTaskService:
     if is_sqlite_image_store():
         sqlite_store = get_image_sqlite_store()
         sqlite_store.ensure_migrated_from_json(DATA_DIR)
-    return ImageTaskService(DATA_DIR / "image_tasks.json", sqlite_store=sqlite_store)
+    return ImageTaskService(DATA_DIR / "image_tasks.json", sqlite_store=sqlite_store,
+                            conversation_service=image_conversation_service)
 
 
 image_task_service = _create_default_task_service()

@@ -8,6 +8,8 @@ type RequestConfig = AxiosRequestConfig & {
     redirectOnUnauthorized?: boolean;
 };
 
+export type ApiError = Error & { status?: number; detail?: unknown };
+
 type ErrorPayload = {
     detail?: string | { error?: string | { message?: string } } | Array<{ msg?: unknown; message?: unknown }>;
     error?: string | { message?: string };
@@ -88,7 +90,8 @@ request.interceptors.response.use(
             payload?.message ||
             error.message ||
             `请求失败 (${status || 500})`;
-        return Promise.reject(new Error(message));
+        const err: ApiError = Object.assign(new Error(message), { status, detail: payload?.detail });
+        return Promise.reject(err);
     },
 );
 

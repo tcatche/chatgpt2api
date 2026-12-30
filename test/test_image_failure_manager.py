@@ -454,6 +454,11 @@ class FailureManagerTests(unittest.TestCase):
                     [p_hash],
                     targets=[{"conversation_id": "c1", "turn_id": "t1", "image_id": "i1"}],
                 )
+            with self.assertRaises(ActiveImageTasksConflictError):
+                json_svc.delete_conversation(admin, "c_queued")
+            json_svc.patch_conversation_turns(admin, "c_queued", [
+                _make_turn("t_q", "别词", [{"id": "iq", "status": "error", "error": "用户终止"}], status="error"),
+            ])
             json_svc.delete_conversation(admin, "c_queued")
             cleaned = json_svc.cleanup_prompt_failures(
                 admin,

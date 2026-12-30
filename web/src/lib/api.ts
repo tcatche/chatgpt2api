@@ -566,6 +566,7 @@ export async function submitImageTaskBatch(tasks: ImageBatchTaskItem[]) {
 }
 
 export type ImageInputUploadResponse = {
+  rel?: string;
   url: string;
   name: string;
   type: string;
@@ -578,6 +579,101 @@ export async function uploadImageInput(file: File) {
     method: "POST",
     body: formData,
   });
+}
+
+export type PromptReferenceConversation = { id: string; title: string; updated_at: string };
+export type PromptReferenceItem = {
+  rel: string;
+  name: string;
+  url: string;
+  thumbnail_url: string;
+  conversations: PromptReferenceConversation[];
+};
+
+export type PromptTaskExecutionRecord = {
+  conversation_id: string;
+  first_turn_id: string;
+  last_execution_id: string;
+  last_executed_at: string;
+  count: number;
+  prompt_revision: number;
+};
+
+export type PromptTaskDetail = {
+  id: string;
+  owner_id?: string;
+  name: string;
+  prompts: string[];
+  prompt_revision: number;
+  executions: Record<string, PromptTaskExecutionRecord>;
+  created_at: string;
+  updated_at: string;
+};
+
+export type PromptTaskSummary = Omit<PromptTaskDetail, "owner_id" | "prompts"> & {
+  prompt_count: number;
+  prompt_preview: string;
+  executed_ref_count: number;
+};
+
+export type PromptTaskExecuteTarget = {
+  rel: string;
+  name?: string;
+  conversation_id?: string | null;
+  new_conversation_title?: string;
+};
+
+export type PromptTaskExecutePayload = {
+  execution_id: string;
+  prompt_revision?: number;
+  targets: PromptTaskExecuteTarget[];
+  model: string;
+  size: string;
+  ratio: string;
+  tier: string;
+  quality: string;
+  count: number;
+};
+
+export type PromptTaskExecuteReceipt = {
+  execution_id: string;
+  status: string;
+  reference_count: number;
+  turn_count: number;
+  image_count: number;
+  affected_conversation_ids: string[];
+  targets: Array<{ rel: string; conversation_id: string; first_turn_id: string; created: boolean }>;
+};
+
+const promptTasksPath = "/api/image-prompt-tasks";
+const promptTaskPath = (id: string) => `${promptTasksPath}/${encodeURIComponent(id)}`;
+
+export function fetchPromptTaskReferences() {
+  return httpRequest<{ items: PromptReferenceItem[] }>("/api/image-prompt-references");
+}
+
+export function fetchPromptTasks() {
+  return httpRequest<{ items: PromptTaskSummary[] }>(promptTasksPath);
+}
+
+export function fetchPromptTask(id: string) {
+  return httpRequest<PromptTaskDetail>(promptTaskPath(id));
+}
+
+export function createPromptTask(name: string, prompts: string[]) {
+  return httpRequest<PromptTaskDetail>(promptTasksPath, { method: "POST", body: { name, prompts } });
+}
+
+export function updatePromptTask(id: string, body: { name?: string; prompts?: string[] }) {
+  return httpRequest<PromptTaskDetail>(promptTaskPath(id), { method: "PATCH", body });
+}
+
+export function deletePromptTask(id: string) {
+  return httpRequest<{ ok: boolean }>(promptTaskPath(id), { method: "DELETE" });
+}
+
+export function executePromptTask(id: string, payload: PromptTaskExecutePayload) {
+  return httpRequest<PromptTaskExecuteReceipt>(`${promptTaskPath(id)}/execute`, { method: "POST", body: payload });
 }
 
 export async function createImageEditTask(

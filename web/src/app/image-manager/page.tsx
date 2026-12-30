@@ -27,6 +27,7 @@ import { cn } from "@/lib/utils";
 const chip = "relative inline-flex h-9 shrink-0 select-none items-center gap-1.5 overflow-hidden rounded-full bg-surface-sunken/70 px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-sunken aria-pressed:bg-foreground aria-pressed:text-canvas";
 const danger = "text-status-danger-fg hover:bg-status-danger-fg/10 hover:text-status-danger-fg";
 const reveal = "transition-opacity md:[@media(hover:hover)_and_(pointer:fine)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100";
+const hideOnHover = "transition-opacity md:[@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-0 md:[@media(hover:hover)_and_(pointer:fine)]:group-focus-within:opacity-0";
 
 function formatMb(value: number) {
   return value >= 1024 ? (value / 1024).toFixed(1) + " GB" : value + " MB";
@@ -983,12 +984,12 @@ function ImageManagerContent() {
                   style={{ aspectRatio: skeletonAspect }}
                   className="w-full animate-pulse rounded-[20px] bg-surface-sunken shadow-[var(--card-shadow)]"
                 />
-                <div className="mt-3 space-y-2 px-1 pb-2">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="h-3.5 w-2/3 animate-pulse rounded-full bg-surface-sunken" />
-                    <div className="h-3 w-12 animate-pulse rounded-full bg-surface-sunken/80" />
+                <div className="mt-2.5 space-y-2 px-1 pb-2">
+                  <div className="h-3.5 w-3/4 animate-pulse rounded-full bg-surface-sunken" />
+                  <div className="flex items-center gap-1.5">
+                    <div className="h-5 w-14 animate-pulse rounded-full bg-surface-sunken/80" />
+                    <div className="h-5 w-16 animate-pulse rounded-full bg-surface-sunken/70" />
                   </div>
-                  <div className="h-3.5 w-1/2 animate-pulse rounded-full bg-surface-sunken/70" />
                 </div>
               </div>
             ))}
@@ -1058,24 +1059,45 @@ function ImageManagerContent() {
           const key = imageKey(item);
           const selected = selectedSet.has(key);
           const favorite = isFavorite(item);
-          const conversation = item.conversation_id ? item.conversation_title || "未命名会话" : item.is_reference ? "参考图" : "未关联会话";
+          const conversation = item.conversation_id ? item.conversation_title || "未命名会话" : "未关联会话";
+          const itemTags = item.tags ?? [];
           return (
             <article key={key} className="min-w-0">
               <div className={cn("group relative isolate overflow-hidden rounded-[20px] bg-surface-sunken shadow-[var(--card-shadow)]", selected && "viewfinder-selected after:rounded-[16px]")}>
-                <button type="button" style={{ aspectRatio: resolveThumbnailAspect(item, thumbnailRatio) }}
-                  className="block w-full cursor-zoom-in focus-visible:outline-offset-[-4px]"
-                  onClick={() => { setLightboxIndex(imageIndex); setLightboxOpen(true); }}>
-                  <img src={item.url} alt={item.name} loading="lazy" decoding="async" className="block h-full w-full object-contain transition-transform duration-300 group-hover:scale-[1.015]" />
-                </button>
-                <label className={cn("absolute top-2 left-2 cursor-pointer rounded-full bg-black/40 backdrop-blur-md", !selected && reveal)}>
-                  <Checkbox aria-label={`选择图片 ${imageIndex + 1}`} className="m-1.5 grid size-5 place-items-center rounded-full border-white/90 bg-transparent"
-                    checked={selected} disabled={locked} onCheckedChange={(checked) => togglePaths([key], Boolean(checked))} />
-                </label>
-                <button className={cn("absolute top-2 right-2 grid size-8 place-items-center rounded-full bg-black/45 text-white backdrop-blur-md", !favorite && reveal)}
-                  title={favorite ? "取消收藏" : "收藏"} aria-pressed={favorite} onClick={() => void handleToggleFavorite(item)}>
-                  <Star className={cn("size-4", favorite && "fill-status-warning-dot text-status-warning-dot")} />
-                </button>
-                <div className={cn("absolute inset-x-2 bottom-2 mx-auto flex max-w-48 justify-between rounded-full bg-black/50 p-0.5 text-white backdrop-blur-md [&_button]:grid [&_button]:h-8 [&_button]:flex-1 [&_button]:place-items-center [&_button]:rounded-full [&_button:hover]:bg-white/20 [&_svg]:size-4", reveal)}>
+                <div className="relative">
+                  <button type="button" style={{ aspectRatio: resolveThumbnailAspect(item, thumbnailRatio) }}
+                    className="block w-full cursor-zoom-in focus-visible:outline-offset-[-4px]"
+                    onClick={() => { setLightboxIndex(imageIndex); setLightboxOpen(true); }}>
+                    <img src={item.url} alt={item.name} loading="lazy" decoding="async" className="block h-full w-full object-contain transition-transform duration-300 group-hover:scale-[1.015]" />
+                  </button>
+                  <label className={cn("absolute top-2 left-2 cursor-pointer rounded-full bg-black/40 backdrop-blur-md", !selected && reveal)}>
+                    <Checkbox aria-label={`选择图片 ${imageIndex + 1}`} className="m-1.5 grid size-5 place-items-center rounded-full border-white/90 bg-transparent"
+                      checked={selected} disabled={locked} onCheckedChange={(checked) => togglePaths([key], Boolean(checked))} />
+                  </label>
+                  <button className={cn("absolute top-2 right-2 grid size-8 place-items-center rounded-full bg-black/45 text-white backdrop-blur-md", !favorite && reveal)}
+                    title={favorite ? "取消收藏" : "收藏"} aria-pressed={favorite} onClick={() => void handleToggleFavorite(item)}>
+                    <Star className={cn("size-4", favorite && "fill-status-warning-dot text-status-warning-dot")} />
+                  </button>
+                  <div
+                    className={cn(
+                      "pointer-events-none absolute inset-x-0 bottom-0 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 bg-gradient-to-t from-black/75 via-black/40 to-transparent px-2.5 pt-7 pb-2 text-[11px] leading-tight text-white/95 tabular-nums [text-shadow:0_1px_2px_rgb(0_0_0_/_60%)]",
+                      hideOnHover,
+                    )}
+                  >
+                    <span className="whitespace-nowrap">
+                      {item.width && item.height ? `${item.width}×${item.height}` : "—"} · {formatSize(item.size)}
+                    </span>
+                    <time className="whitespace-nowrap text-white/85" title={item.created_at}>
+                      <span className="sm:hidden">{item.created_at.slice(5, 16)}</span>
+                      <span className="hidden sm:inline">{item.created_at}</span>
+                    </time>
+                  </div>
+                </div>
+                <div className={cn(
+                  "flex items-center justify-between bg-black/75 px-1 py-0.5 text-white backdrop-blur-md [&_button]:grid [&_button]:h-8 [&_button]:flex-1 [&_button]:place-items-center [&_button]:rounded-full [&_button:hover]:bg-white/20 [&_svg]:size-4",
+                  "md:[@media(hover:hover)_and_(pointer:fine)]:absolute md:[@media(hover:hover)_and_(pointer:fine)]:inset-x-2 md:[@media(hover:hover)_and_(pointer:fine)]:bottom-2 md:[@media(hover:hover)_and_(pointer:fine)]:mx-auto md:[@media(hover:hover)_and_(pointer:fine)]:max-w-48 md:[@media(hover:hover)_and_(pointer:fine)]:rounded-full md:[@media(hover:hover)_and_(pointer:fine)]:bg-black/50 md:[@media(hover:hover)_and_(pointer:fine)]:p-0.5",
+                  reveal,
+                )}>
                   <button title="查看来源" onClick={() => void showSources(item)}><Route /></button>
                   <button title="下载图片" onClick={() => void handleSingleDownload(item)}><Download /></button>
                   <button title="复制地址" onClick={async () => {
@@ -1087,65 +1109,74 @@ function ImageManagerContent() {
                   <button title="删除图片" className="hover:bg-destructive-bg-hover" disabled={locked} onClick={() => openDeleteDialog(item)}><Trash2 /></button>
                 </div>
               </div>
-              <div className="mt-3 space-y-1.5 px-1 pb-2 text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+              <div className="mt-2.5 space-y-1.5 px-1 pb-2 text-xs text-muted-foreground">
+                <div className="flex min-w-0 items-center gap-1.5">
                   {item.conversation_id ? (
-                    <button className="flex min-w-0 max-w-full items-center gap-1 font-medium text-foreground hover:text-focus-accent" title={`按会话筛选：${conversation}`}
-                      onClick={() => { setSelectedConversationId(item.conversation_id || ""); setPage(1); }}>
-                      <MessagesSquare className="size-3 shrink-0" /><span className="truncate">{conversation}</span>
+                    <button
+                      type="button"
+                      className="flex min-w-0 flex-1 items-center gap-1 text-left font-medium text-foreground transition-colors hover:text-focus-accent"
+                      title={`按会话筛选：${conversation}`}
+                      onClick={() => { setSelectedConversationId(item.conversation_id || ""); setPage(1); }}
+                    >
+                      <MessagesSquare className="size-3 shrink-0 text-muted-foreground" />
+                      <span className="truncate">{conversation}</span>
                     </button>
-                  ) : <span className="truncate">{conversation}</span>}
-                  <time className="shrink-0 text-subtle-foreground" title={item.created_at}>
-                    <span className="sm:hidden">{item.created_at.slice(5, 16)}</span>
-                    <span className="hidden sm:inline">{item.created_at}</span>
-                  </time>
+                  ) : (
+                    <span className="min-w-0 flex-1 truncate">{conversation}</span>
+                  )}
+                  {item.is_reference && (
+                    <Badge variant="outline" className="shrink-0 rounded-full px-1.5 py-0 text-[11px]">
+                      参考图
+                    </Badge>
+                  )}
                 </div>
-                <div className="flex h-6 items-center gap-1">
-                  <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto hide-scrollbar">
-                    <span>{item.width && item.height ? `${item.width}×${item.height}` : "—"} · {formatSize(item.size)}</span>
-                    {item.is_reference && <Badge variant="outline" className="shrink-0 text-xs">参考图</Badge>}
-                    {(item.tags ?? []).map((tag) => (
-                      <Badge key={tag} variant="secondary" className="shrink-0 gap-0.5 rounded-full py-0 pr-0.5 text-xs">
-                        {tag}
-                        <button
-                          type="button"
-                          aria-label={`移除标签 ${tag}`}
-                          className="inline-flex size-3.5 items-center justify-center rounded-full hover:bg-border-strong"
-                          onClick={() => handleRemoveTag(item, tag)}
-                        >
-                          <X className="size-2.5" />
-                        </button>
-                      </Badge>
-                    ))}
-                  </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {itemTags.map((tag) => (
+                    <Badge key={tag} variant="secondary" title={tag} className="min-w-0 max-w-full gap-0.5 rounded-full py-0 pr-0.5 text-xs">
+                      <span className="min-w-0 truncate">{tag}</span>
+                      <button
+                        type="button"
+                        aria-label={`移除标签 ${tag}`}
+                        className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-full hover:bg-border-strong"
+                        onClick={() => handleRemoveTag(item, tag)}
+                      >
+                        <X className="size-2.5" />
+                      </button>
+                    </Badge>
+                  ))}
                   <Popover open={tagEditTarget?.rel === item.rel} onOpenChange={(open) => { setTagEditTarget(open ? item : null); setTagInput(""); }}>
                     <PopoverTrigger asChild>
                       <button
                         type="button"
-                        className="inline-flex size-6 shrink-0 items-center justify-center rounded-full border border-dashed border-border-strong text-subtle-foreground hover:border-foreground hover:text-muted-foreground"
+                        className={cn(
+                          "inline-flex h-5 shrink-0 items-center justify-center gap-0.5 rounded-full border border-dashed border-border-strong text-[11px] text-subtle-foreground transition-colors hover:border-foreground hover:text-foreground",
+                          itemTags.length === 0 ? "px-2" : "w-5",
+                        )}
                         title="添加标签"
+                        aria-label="添加标签"
                       >
                         <Plus className="size-3" />
+                        {itemTags.length === 0 ? <span>标签</span> : null}
                       </button>
                     </PopoverTrigger>
                     <PopoverContent align="start" className="w-64 rounded-2xl p-3">
                       <div className="space-y-2">
                         <div className="text-xs font-medium text-muted-foreground">添加标签</div>
-                        {allTags.filter((t) => !(item.tags ?? []).includes(t)).length > 0 ? (
+                        {allTags.filter((t) => !itemTags.includes(t)).length > 0 ? (
                           <div className="flex max-h-40 flex-wrap gap-1 overflow-auto border-b border-border pb-2">
-                            {allTags.filter((t) => !(item.tags ?? []).includes(t)).map((tag) => (
+                            {allTags.filter((t) => !itemTags.includes(t)).map((tag) => (
                               <button
                                 key={tag}
                                 type="button"
                                 className="max-w-full"
                                 title={tag}
                                 onClick={() => {
-                                  void handleSetTags(item, [...(item.tags ?? []), tag]);
+                                  void handleSetTags(item, [...itemTags, tag]);
                                   setTagEditTarget(null);
                                 }}
                               >
-                                <Badge variant="outline" className="max-w-full cursor-pointer rounded-full text-xs hover:bg-surface-sunken">
-                                  <span className="truncate">{tag}</span>
+                                <Badge variant="outline" className="min-w-0 max-w-full cursor-pointer rounded-full text-xs hover:bg-surface-sunken">
+                                  <span className="min-w-0 truncate">{tag}</span>
                                 </Badge>
                               </button>
                             ))}

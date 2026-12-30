@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from PIL import Image, ImageOps
 
@@ -20,7 +21,11 @@ from services.image_sqlite_store import (
     ImageSQLiteStore, card_turns, compute_conversation_refs, compute_conversation_summary, conversation_images,
     get_image_sqlite_store, is_sqlite_image_store, update_card,
 )
-from services.image_tags_service import rel_from_public_url
+from services.image_conversation_merge import (
+    ActiveImageTasksConflictError, ConversationAlreadyExistsError, apply_terminal_tasks, check_active_tasks, patch_turns,
+    reference_images, terminal_groups,
+)
+from services.image_paths import image_url, rel_from_public_url
 
 
 def _clean(value: object, default: str = "") -> str:
@@ -78,11 +83,6 @@ def _is_active_error_image(image: object) -> bool:
     return _is_live_image(image) and image.get("status") == "error"
 
 
-class ActiveImageTasksConflictError(RuntimeError):
-    """存在进行中的生图任务时拒绝执行跨会话失败清理。"""
-    pass
-
-
 def _has_active_loading_images(conversations: Iterable[dict[str, Any]]) -> bool:
     for conv in conversations:
         for turn in conv.get("turns") or []:
@@ -136,6 +136,7 @@ class ImageConversationService:
         self.path = path
         self._lock = threading.RLock()
         self._sqlite = sqlite_store
+        self._tasks: dict[str, dict[str, Any]] = {}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._lock:
             if self._sqlite is not None:
@@ -197,6 +198,31 @@ class ImageConversationService:
                 "references": references,
             })
         return refs
+
+    def list_owner_prompt_references(self, identity: dict[str, object], base_url: str = "") -> list[dict[str, Any]]:
+        items: dict[str, dict[str, Any]] = {}
+        for conv in self._iter_owner_conversations(_owner_id(identity)):
+            seen = set()
+            for turn in reversed(card_turns(conv)):
+                if not isinstance(turn, dict):
+                    continue
+                for ref in reference_images(turn):
+                    rel = rel_from_public_url(ref.get("url"))
+                    if not rel or rel in seen:
+                        continue
+                    seen.add(rel)
+                    if rel not in items:
+                        items[rel] = {
+                            "rel": rel, "name": _clean(ref.get("name")) or Path(rel).name,
+                            "url": image_url(rel, base_url),
+                            "thumbnail_url": f"{base_url.rstrip('/')}/image-thumbnails/{quote(rel)}",
+                            "conversations": [],
+                        }
+                    items[rel]["conversations"].append({
+                        "id": conv["id"], "title": _clean(conv.get("title")),
+                        "updated_at": _clean(conv.get("updatedAt")),
+                    })
+        return list(items.values())
 
     @staticmethod
     def _extract_turn_reference_images(turn: dict[str, Any], base_url: str = "") -> list[dict[str, str]]:
@@ -351,18 +377,9 @@ class ImageConversationService:
         with self._lock:
             items = list(self._items.values())
         for item in items:
-            turns = item.get("turns") if isinstance(item.get("turns"), list) else []
-            for turn in turns:
-                if not isinstance(turn, dict):
-                    continue
-                for field in ("referenceImages", "maskImages"):
-                    refs = turn.get(field) if isinstance(turn.get(field), list) else []
-                    for image in refs:
-                        if not isinstance(image, dict):
-                            continue
-                        rel = rel_from_public_url(image.get("url"))
-                        if rel:
-                            referenced.add(rel)
+            refs = compute_conversation_refs(item)
+            referenced.update(refs["references"])
+            referenced.update(refs["masks"])
         return referenced
 
     def cleanup_protected_paths(self) -> set[str]:
@@ -481,13 +498,25 @@ class ImageConversationService:
                 return None
             return self._public(item)
 
-    def save_conversations(self, identity: dict[str, object], conversations: list[dict[str, Any]]) -> dict[str, Any]:
+    def save_conversations(
+        self, identity: dict[str, object], conversations: list[dict[str, Any]], *, create_only: bool = False,
+    ) -> dict[str, Any]:
         owner = _owner_id(identity)
         if self._sqlite is not None:
-            saved = self._sqlite.save_conversations(owner, conversations)
+            saved = self._sqlite.save_conversations(owner, conversations, create_only=create_only)
             return {"ok": True, "count": saved}
         saved = 0
         with self._lock:
+            if create_only:
+                # 写入前检查整批，避免后面的 ID 冲突导致前面的会话已落盘。
+                seen = set()
+                for raw in conversations:
+                    if not isinstance(raw, dict) or not (cid := _clean(raw.get("id"))):
+                        continue
+                    key = _conversation_key(owner, cid)
+                    if key in self._items or key in seen:
+                        raise ConversationAlreadyExistsError("会话 ID 已存在")
+                    seen.add(key)
             for raw in conversations:
                 if not isinstance(raw, dict):
                     continue
@@ -511,6 +540,22 @@ class ImageConversationService:
                 saved += 1
         return {"ok": True, "count": saved}
 
+    def write_json_conversation(self, owner: str, conv: dict[str, Any], *, create: bool = False) -> None:
+        key = _conversation_key(owner, conv["id"])
+        with self._lock:
+            if create and key in self._items:
+                raise ConversationAlreadyExistsError("会话 ID 已存在")
+            item = {**conv, "owner_id": owner}
+            self._write_item_locked(key, item)
+            self._items[key] = item
+
+    def sync_terminal_tasks(self, tasks: list[dict[str, Any]]) -> None:
+        with self._lock:
+            for (owner, cid), slots in terminal_groups(tasks):
+                conv = self._items.get(_conversation_key(owner, cid))
+                if conv and apply_terminal_tasks(conv, slots, _now_iso()):
+                    self._write_item_locked(_conversation_key(owner, cid), conv)
+
     def patch_conversation_turns(
         self,
         identity: dict[str, object],
@@ -519,6 +564,8 @@ class ImageConversationService:
         *,
         updated_at: str = "",
         delete_turn_ids: list[str] | None = None,
+        model: str | None = None,
+        allow_create_turns: bool = True,
     ) -> dict[str, Any]:
         owner = _owner_id(identity)
         conv_id = _clean(conversation_id)
@@ -531,50 +578,17 @@ class ImageConversationService:
                 turns,
                 updated_at=updated_at,
                 delete_turn_ids=delete_turn_ids,
+                model=model, allow_create_turns=allow_create_turns,
             )
             return {"ok": found, "found": found}
         key = _conversation_key(owner, conv_id)
-        delete_set = {_clean(tid) for tid in (delete_turn_ids or []) if _clean(tid)}
-        incoming_by_id: dict[str, dict[str, Any]] = {}
-        incoming_order: list[str] = []
-        for raw_turn in turns:
-            if not isinstance(raw_turn, dict):
-                continue
-            tid = _clean(raw_turn.get("id"))
-            if not tid:
-                continue
-            if tid not in incoming_by_id:
-                incoming_order.append(tid)
-            incoming_by_id[tid] = raw_turn
         with self._lock:
             current = self._items.get(key)
             if current is None:
                 return {"ok": False, "found": False}
-            existing_turns = current.get("turns") if isinstance(current.get("turns"), list) else []
-            seen_ids: set[str] = set()
-            next_turns: list[Any] = []
-            for turn in existing_turns:
-                if not isinstance(turn, dict):
-                    next_turns.append(turn)
-                    continue
-                tid = _clean(turn.get("id"))
-                if tid in delete_set:
-                    continue
-                if tid in incoming_by_id:
-                    next_turns.append(incoming_by_id[tid])
-                    seen_ids.add(tid)
-                else:
-                    next_turns.append(turn)
-            for tid in incoming_order:
-                if tid not in seen_ids and tid not in delete_set:
-                    next_turns.append(incoming_by_id[tid])
-            updated = {
-                **current,
-                "turns": next_turns,
-                "updatedAt": _clean(updated_at) or _now_iso(),
-            }
-            self._items[key] = updated
-            self._write_item_locked(key, updated)
+            updated = patch_turns(current, turns, delete_turn_ids, allow_create_turns, model,
+                                  _clean(updated_at) or _now_iso())
+            self.write_json_conversation(owner, updated)
         return {"ok": True, "found": True}
 
     def update_conversation_card(
@@ -646,6 +660,11 @@ class ImageConversationService:
                 self._write_item_locked(key, current)
         return {"ok": True}
 
+    def _check_active_locked(self, owner: str, keys: list[str]) -> None:
+        active = (task for task in self._tasks.values()
+                  if task["owner_id"] == owner and task["status"] in ("queued", "running"))
+        check_active_tasks((self._items[key] for key in keys if key in self._items), active)
+
     def delete_conversation(self, identity: dict[str, object], conversation_id: str) -> dict[str, Any]:
         owner = _owner_id(identity)
         conv_id = _clean(conversation_id)
@@ -654,6 +673,7 @@ class ImageConversationService:
             return {"ok": True}
         key = _conversation_key(owner, conv_id)
         with self._lock:
+            self._check_active_locked(owner, [key])
             if self._items.pop(key, None) is not None:
                 self._delete_item_file_locked(key)
         return {"ok": True}
@@ -665,6 +685,7 @@ class ImageConversationService:
             return {"ok": True}
         with self._lock:
             owned_keys = [key for key, item in self._items.items() if item.get("owner_id") == owner]
+            self._check_active_locked(owner, owned_keys)
             for key in owned_keys:
                 self._items.pop(key, None)
                 self._delete_item_file_locked(key)

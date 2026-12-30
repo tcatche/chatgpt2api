@@ -5,16 +5,22 @@ import json
 import os
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from services.config import DATA_DIR, config
+from services.config import DATA_DIR
+from services.image_conversation_merge import (
+    ConversationAlreadyExistsError, apply_terminal_tasks, card_turns, check_active_tasks, patch_turns,
+    reference_images, terminal_groups,
+)
+from services.image_paths import rel_from_public_url
 from utils.log import logger
 
 SCHEMA_VERSION = "2"
 DEFAULT_DB_PATH = DATA_DIR / "image_store.db"
+PROMPT_META_FILTER = "key GLOB 'prompt_task:*' OR key GLOB 'prompt_task_exec:*'"
 
 
 def image_store_backend() -> str:
@@ -59,39 +65,6 @@ def _parse_timestamp(value: object) -> float:
     return 0.0
 
 
-def _rel_from_public_url(value: object) -> str:
-    from urllib.parse import urlsplit
-
-    text = str(value or "").strip()
-    if not text:
-        return ""
-    text = text.split("?", 1)[0].split("#", 1)[0]
-    path = urlsplit(text).path
-    if not path:
-        return ""
-    public_base = str(config.get_image_storage_settings().get("public_base_url") or "").rstrip("/")
-    if public_base and text.startswith(public_base + "/"):
-        return text[len(public_base) + 1:].lstrip("/")
-    if public_base:
-        base_path = urlsplit(public_base).path.rstrip("/")
-        if base_path and path.startswith(base_path + "/"):
-            return path[len(base_path) + 1:].lstrip("/")
-    marker = "/images/"
-    index = path.find(marker)
-    if index >= 0:
-        return path[index + len(marker):].lstrip("/")
-    if path.startswith("images/"):
-        return path[len("images/"):]
-    return ""
-
-
-def card_turns(item: dict[str, Any]) -> list[dict[str, Any]]:
-    if isinstance(item.get("turns"), list):
-        return item["turns"]
-    # 早期单轮会话直接把图片放在顶层。
-    return [item] if any(key in item for key in ("images", "sourceImage", "referenceImages")) else []
-
-
 def _has_source(image: dict[str, Any], field: str) -> bool:
     return any(isinstance(value, str) and value for value in (image.get("url"), image.get(field)))
 
@@ -101,7 +74,7 @@ def _cover_url(image: dict[str, Any], key: str) -> str:
     if not url or url.startswith("data:"):
         # 老会话中的内嵌原图只在卡片可见时单独读取，不写入摘要。
         return f"inline:{key}"
-    rel = _rel_from_public_url(url)
+    rel = rel_from_public_url(url)
     if rel:
         return f"/image-thumbnails/{rel}"
     return url if url.startswith(("https://", "http://", "/")) else ""
@@ -176,7 +149,7 @@ def update_card(item: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]
 
 
 def compute_conversation_refs(item: dict[str, Any]) -> dict[str, list[str]]:
-    turns = item.get("turns") if isinstance(item.get("turns"), list) else []
+    turns = card_turns(item)
     results: list[str] = []
     references: list[str] = []
     masks: list[str] = []
@@ -187,20 +160,20 @@ def compute_conversation_refs(item: dict[str, Any]) -> dict[str, list[str]]:
         for image in images:
             if not isinstance(image, dict) or image.get("removed"):
                 continue
-            rel = _rel_from_public_url(image.get("url"))
+            rel = rel_from_public_url(image.get("url"))
             if rel:
                 results.append(rel)
         for field, target in (("referenceImages", references), ("maskImages", masks)):
-            refs = turn.get(field) if isinstance(turn.get(field), list) else []
+            refs = reference_images(turn) if field == "referenceImages" else turn.get("maskImages") or []
             for image in refs:
-                if not isinstance(image, dict):
+                if not isinstance(image, dict) or image.get("removed"):
                     continue
-                rel = _rel_from_public_url(image.get("url"))
+                rel = rel_from_public_url(image.get("url"))
                 if rel:
                     target.append(rel)
     return {
         "results": results,
-        "references": references,
+        "references": list(dict.fromkeys(references)),
         "masks": masks,
     }
 
@@ -424,7 +397,7 @@ class ImageSQLiteStore:
                 row = conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
                 if row is not None:
                     return False
-            return True
+            return conn.execute(f"SELECT 1 FROM image_store_meta WHERE {PROMPT_META_FILTER} LIMIT 1").fetchone() is None
 
     def ensure_migrated_from_json(self, data_dir: Path = DATA_DIR, *, archive_sources: bool = True) -> dict[str, int] | None:
         """首次启用 SQLite 时从现有 JSON 文件原子导入；已完成则直接跳过。"""
@@ -466,6 +439,7 @@ class ImageSQLiteStore:
         if require_source and not source_dir.is_dir():
             raise FileNotFoundError(f"source directory not found: {source_dir}")
         tasks_file = source_dir / "image_tasks.json"
+        prompts_file = source_dir / "image_prompt_tasks.json"
         conv_legacy_file = source_dir / "image_conversations.json"
         conv_dir = source_dir / "image_conversations"
         tags_file = source_dir / "image_tags.json"
@@ -475,7 +449,7 @@ class ImageSQLiteStore:
         has_tasks_source = tasks_file.is_file()
         has_conv_source = conv_legacy_file.is_file() or (conv_dir.is_dir() and any(conv_dir.glob("*.json")))
         has_tags_source = tags_file.is_file()
-        if require_source and not (has_tasks_source or has_conv_source or has_tags_source or has_index_source):
+        if require_source and not (has_tasks_source or has_conv_source or has_tags_source or has_index_source or prompts_file.is_file()):
             raise ValueError(f"no recognizable image store JSON files found in: {source_dir}")
 
         tasks_rows: list[tuple[str, str, str, str, float, str]] = []
@@ -491,6 +465,25 @@ class ImageSQLiteStore:
             tag_rows = self._read_tags_json_strict(tags_file)
 
         index_rows = self._read_index_json_strict(index_file) if has_index_source else []
+        prompt_rows = None
+        if prompts_file.is_file():
+            prompt_rows = json.loads(prompts_file.read_text(encoding="utf-8"))["prompt_tasks"]
+        return self._import_rows(
+            tasks_rows if has_tasks_source else None, conv_rows if has_conv_source else None,
+            tag_rows if has_tags_source else None, index_rows if has_index_source else None,
+            prompt_rows, replace, mark_completed, initial_migration,
+        )
+
+    def import_snapshot(self, snapshot: dict[str, Any], *, replace: bool = False) -> dict[str, int]:
+        tasks = [self._task_row(t) for t in snapshot["tasks"]] if "tasks" in snapshot else None
+        conversations = ([build_conversation_row(c["owner_id"], c) for c in snapshot["conversations"]]
+                         if "conversations" in snapshot else None)
+        tags = [(k, json.dumps(v)) for k, v in snapshot["tags"].items()] if "tags" in snapshot else None
+        index = [(k, json.dumps(v)) for k, v in snapshot["index"].items()] if "index" in snapshot else None
+        return self._import_rows(tasks, conversations, tags, index, snapshot.get("prompt_tasks"), replace, True, False)
+
+    def _import_rows(self, tasks_rows, conv_rows, tag_rows, index_rows, prompt_rows,
+                     replace: bool, mark_completed: bool, initial_migration: bool) -> dict[str, int]:
         now_iso = _now_iso_utc()
         with self.connect(immediate=True) as conn:
             if not replace:
@@ -498,7 +491,22 @@ class ImageSQLiteStore:
                     if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:
                         raise RuntimeError("target SQLite database is not empty; pass replace=True to overwrite")
 
-            if has_tasks_source:
+                if conn.execute(f"SELECT 1 FROM image_store_meta WHERE {PROMPT_META_FILTER} LIMIT 1").fetchone():
+                    raise RuntimeError("target SQLite database is not empty; pass replace=True to overwrite")
+
+            if prompt_rows is not None:
+                if not isinstance(prompt_rows, list):
+                    raise ValueError("invalid prompt_tasks snapshot")
+                if replace:
+                    conn.execute(f"DELETE FROM image_store_meta WHERE {PROMPT_META_FILTER}")
+                for record in prompt_rows:
+                    key, value = record["key"], record["value"]
+                    if not key.startswith(("prompt_task:", "prompt_task_exec:")) or not isinstance(value, dict):
+                        raise ValueError("invalid prompt task record")
+                    conn.execute("INSERT INTO image_store_meta (key, value) VALUES (?, ?)",
+                                 (key, json.dumps(value, ensure_ascii=False)))
+
+            if tasks_rows is not None:
                 if replace:
                     conn.execute("DELETE FROM image_tasks")
                 conn.executemany(
@@ -510,7 +518,7 @@ class ImageSQLiteStore:
                     tasks_rows,
                 )
 
-            if has_conv_source:
+            if conv_rows is not None:
                 if replace:
                     conn.execute("DELETE FROM image_conversations")
                 conn.executemany(
@@ -522,7 +530,7 @@ class ImageSQLiteStore:
                     conv_rows,
                 )
 
-            if has_tags_source:
+            if tag_rows is not None:
                 if replace:
                     conn.execute("DELETE FROM image_tags")
                 conn.executemany(
@@ -530,13 +538,13 @@ class ImageSQLiteStore:
                     tag_rows,
                 )
 
-            if has_index_source:
+            if index_rows is not None:
                 if replace:
                     conn.execute("DELETE FROM image_index")
                 conn.executemany("INSERT INTO image_index (rel, payload_json) VALUES (?, ?)", index_rows)
 
             if mark_completed:
-                if has_index_source or initial_migration:
+                if index_rows is not None or initial_migration:
                     self._mark_index_imported(conn)
                 conn.execute(
                     "INSERT OR REPLACE INTO image_store_meta (key, value) VALUES ('json_import_completed', '1')"
@@ -547,10 +555,10 @@ class ImageSQLiteStore:
                 )
 
         return {
-            "tasks": len(tasks_rows),
-            "conversations": len(conv_rows),
-            "tags": len(tag_rows),
-            "index": len(index_rows),
+            "tasks": len(tasks_rows or []),
+            "conversations": len(conv_rows or []),
+            "tags": len(tag_rows or []),
+            "index": len(index_rows or []),
         }
 
     def export_to_json_dir(self, output_dir: Path) -> dict[str, int]:
@@ -575,6 +583,10 @@ class ImageSQLiteStore:
         try:
             (staging_dir / "image_tasks.json").write_text(
                 json.dumps({"tasks": tasks_list}, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            (staging_dir / "image_prompt_tasks.json").write_text(
+                json.dumps({"prompt_tasks": snapshot["prompt_tasks"]}, ensure_ascii=False) + "\n",
                 encoding="utf-8",
             )
             if conversations:
@@ -646,6 +658,10 @@ class ImageSQLiteStore:
                     if isinstance(item, dict):
                         tasks.append(item)
             if include_conversations:
+                snapshot["prompt_tasks"] = [
+                    {"key": row["key"], "value": json.loads(row["value"])}
+                    for row in conn.execute(f"SELECT key, value FROM image_store_meta WHERE {PROMPT_META_FILTER} ORDER BY key")
+                ]
                 rows = conn.execute(
                     "SELECT payload_json FROM image_conversations ORDER BY updated_ts DESC"
                 ).fetchall()
@@ -824,6 +840,7 @@ class ImageSQLiteStore:
         for source in (
             data_dir / "image_tasks.json",
             data_dir / "image_conversations.json",
+            data_dir / "image_prompt_tasks.json",
             data_dir / "image_tags.json",
         ):
             if source.is_file():
@@ -917,11 +934,14 @@ class ImageSQLiteStore:
             ).fetchone()
             return False, json.loads(existing["payload_json"]) if existing is not None else json.loads(row[5])
 
-    def insert_tasks_batch_if_absent(self, tasks: list[dict[str, Any]]) -> list[tuple[bool, dict[str, Any]]]:
+    def insert_tasks_batch_if_absent(
+        self, tasks: list[dict[str, Any]], *, conn: sqlite3.Connection | None = None,
+    ) -> list[tuple[bool, dict[str, Any]]]:
         if not tasks:
             return []
         outcomes: list[tuple[bool, dict[str, Any]]] = []
-        with self.connect(immediate=True) as conn:
+        transaction = nullcontext(conn) if conn is not None else self.connect(immediate=True)
+        with transaction as conn:
             for task in tasks:
                 row = self._task_row(task)
                 cur = conn.execute(
@@ -978,6 +998,7 @@ class ImageSQLiteStore:
                 """,
                 (row[2], row[3], row[4], row[5], owner_id, task_id),
             )
+            self._sync_terminal_tasks(conn, [task])
             return True
 
     def cancel_tasks_batch(self, tasks: list[dict[str, Any]]) -> None:
@@ -994,10 +1015,18 @@ class ImageSQLiteStore:
                 rows,
             )
 
+            self._sync_terminal_tasks(conn, tasks)
+
+    def _sync_terminal_tasks(self, conn: sqlite3.Connection, tasks: list[dict[str, Any]]) -> None:
+        for (owner, cid), slots in terminal_groups(tasks):
+            conv = self.read_conversation(conn, owner, cid)
+            if conv and apply_terminal_tasks(conv, slots, _now_iso_utc()):
+                self.write_conversation(conn, owner, conv)
+
     def recover_unfinished_tasks(self, error_message: str) -> int:
         now_iso = _now_local_str()
         now_ts = time.time()
-        changed = 0
+        changed = []
         with self.connect(immediate=True) as conn:
             rows = conn.execute(
                 "SELECT owner_id, task_id, payload_json FROM image_tasks WHERE status IN ('queued', 'running')"
@@ -1022,8 +1051,9 @@ class ImageSQLiteStore:
                         row["task_id"],
                     ),
                 )
-                changed += 1
-        return changed
+                changed.append(task)
+            self._sync_terminal_tasks(conn, changed)
+        return len(changed)
 
     def cleanup_expired_tasks(self, cutoff_ts: float) -> int:
         with self.connect(immediate=True) as conn:
@@ -1047,11 +1077,7 @@ class ImageSQLiteStore:
 
     def get_conversation(self, owner_id: str, conversation_id: str) -> dict[str, Any] | None:
         with self.connect_readonly() as conn:
-            row = conn.execute(
-                "SELECT payload_json FROM image_conversations WHERE owner_id = ? AND conversation_id = ?",
-                (owner_id, conversation_id),
-            ).fetchone()
-            return json.loads(row["payload_json"]) if row is not None else None
+            return self.read_conversation(conn, owner_id, conversation_id)
 
     def iter_owner_conversations(self, owner_id: str) -> Iterator[dict[str, Any]]:
         """游标流式遍历单个用户的会话，避免一次性 fetchall 造成内存峰值。"""
@@ -1089,27 +1115,35 @@ class ImageSQLiteStore:
             conversations = [json.loads(row["payload_json"]) for row in rows]
             plan = planner(conversations)
             for conv in plan["updated_conversations"]:
-                updated_row = build_conversation_row(owner_id, conv)
-                conn.execute(
-                    """
-                    UPDATE image_conversations
-                    SET title = ?, updated_at = ?, updated_ts = ?, summary_json = ?, refs_json = ?, payload_json = ?
-                    WHERE owner_id = ? AND conversation_id = ?
-                    """,
-                    (
-                        updated_row[2],
-                        updated_row[3],
-                        updated_row[4],
-                        updated_row[5],
-                        updated_row[6],
-                        updated_row[7],
-                        owner_id,
-                        updated_row[1],
-                    ),
-                )
+                self.write_conversation(conn, owner_id, conv)
             return plan["summary"]
 
-    def save_conversations(self, owner_id: str, conversations: list[dict[str, Any]]) -> int:
+    @staticmethod
+    def read_conversation(conn: sqlite3.Connection, owner: str, cid: str) -> dict[str, Any] | None:
+        row = conn.execute(
+            "SELECT payload_json FROM image_conversations WHERE owner_id=? AND conversation_id=?", (owner, cid)
+        ).fetchone()
+        return json.loads(row["payload_json"]) if row else None
+
+    @staticmethod
+    def write_conversation(conn: sqlite3.Connection, owner: str, conv: dict[str, Any], *, create: bool = False) -> None:
+        row = build_conversation_row(owner, conv)
+        if create:
+            conn.execute(
+                """INSERT INTO image_conversations
+                   (owner_id, conversation_id, title, updated_at, updated_ts, summary_json, refs_json, payload_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""", row,
+            )
+        else:
+            conn.execute(
+                """UPDATE image_conversations
+                   SET title=?, updated_at=?, updated_ts=?, summary_json=?, refs_json=?, payload_json=?
+                   WHERE owner_id=? AND conversation_id=?""", (*row[2:], *row[:2]),
+            )
+
+    def save_conversations(
+        self, owner_id: str, conversations: list[dict[str, Any]], *, create_only: bool = False,
+    ) -> int:
         saved = 0
         with self.connect(immediate=True) as conn:
             for raw in conversations:
@@ -1117,6 +1151,15 @@ class ImageSQLiteStore:
                     continue
                 conv_id = _clean(raw.get("id"))
                 if not conv_id:
+                    continue
+                if create_only:
+                    try:
+                        self.write_conversation(conn, owner_id, raw, create=True)
+                    except sqlite3.IntegrityError as exc:
+                        if exc.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY:
+                            raise
+                        raise ConversationAlreadyExistsError("会话 ID 已存在") from exc
+                    saved += 1
                     continue
                 # 置顶和封面独立更新，旧标签页的全量保存不能覆盖它们。
                 existing = conn.execute(
@@ -1154,70 +1197,16 @@ class ImageSQLiteStore:
         *,
         updated_at: str = "",
         delete_turn_ids: list[str] | None = None,
+        model: str | None = None,
+        allow_create_turns: bool = True,
     ) -> bool:
-        """按 turn.id 增量合并更新/追加/删除轮次，避免每次出图上传整份数 MB 会话。"""
-        delete_set = {_clean(tid) for tid in (delete_turn_ids or []) if _clean(tid)}
-        incoming_by_id: dict[str, dict[str, Any]] = {}
-        incoming_order: list[str] = []
-        for raw_turn in turns:
-            if not isinstance(raw_turn, dict):
-                continue
-            tid = _clean(raw_turn.get("id"))
-            if not tid:
-                continue
-            if tid not in incoming_by_id:
-                incoming_order.append(tid)
-            incoming_by_id[tid] = raw_turn
-        if not incoming_by_id and not delete_set:
-            return False
-
         with self.connect(immediate=True) as conn:
-            row = conn.execute(
-                "SELECT payload_json FROM image_conversations WHERE owner_id = ? AND conversation_id = ?",
-                (owner_id, conversation_id),
-            ).fetchone()
-            if row is None:
+            current = self.read_conversation(conn, owner_id, conversation_id)
+            if current is None:
                 return False
-            current = json.loads(row["payload_json"])
-            existing_turns = current.get("turns") if isinstance(current.get("turns"), list) else []
-            seen_ids: set[str] = set()
-            next_turns: list[Any] = []
-            for turn in existing_turns:
-                if not isinstance(turn, dict):
-                    next_turns.append(turn)
-                    continue
-                tid = _clean(turn.get("id"))
-                if tid in delete_set:
-                    continue
-                if tid in incoming_by_id:
-                    next_turns.append(incoming_by_id[tid])
-                    seen_ids.add(tid)
-                else:
-                    next_turns.append(turn)
-            for tid in incoming_order:
-                if tid not in seen_ids and tid not in delete_set:
-                    next_turns.append(incoming_by_id[tid])
-
-            next_updated_at = _clean(updated_at) or _now_iso_utc()
-            updated = {**current, "turns": next_turns, "updatedAt": next_updated_at}
-            updated_row = build_conversation_row(owner_id, updated)
-            conn.execute(
-                """
-                UPDATE image_conversations
-                SET title = ?, updated_at = ?, updated_ts = ?, summary_json = ?, refs_json = ?, payload_json = ?
-                WHERE owner_id = ? AND conversation_id = ?
-                """,
-                (
-                    updated_row[2],
-                    updated_row[3],
-                    updated_row[4],
-                    updated_row[5],
-                    updated_row[6],
-                    updated_row[7],
-                    owner_id,
-                    conversation_id,
-                ),
-            )
+            updated = patch_turns(current, turns, delete_turn_ids, allow_create_turns, model,
+                                  _clean(updated_at) or _now_iso_utc())
+            self.write_conversation(conn, owner_id, updated)
             return True
 
     def update_conversation_card(self, owner_id: str, conversation_id: str, changes: dict[str, Any]) -> dict[str, Any] | None:
@@ -1268,8 +1257,20 @@ class ImageSQLiteStore:
             )
             return True
 
+    @staticmethod
+    def _check_active(conn: sqlite3.Connection, owner: str, cid: str | None = None) -> None:
+        active = conn.execute(
+            "SELECT payload_json FROM image_tasks WHERE owner_id=? AND status IN ('queued', 'running')", (owner,)
+        )
+        query = "SELECT payload_json FROM image_conversations WHERE owner_id=?"
+        rows = conn.execute(query, (owner,)) if cid is None else conn.execute(
+            query + " AND conversation_id=?", (owner, cid)
+        )
+        check_active_tasks((json.loads(row[0]) for row in rows), (json.loads(row[0]) for row in active))
+
     def delete_conversation(self, owner_id: str, conversation_id: str) -> bool:
         with self.connect(immediate=True) as conn:
+            self._check_active(conn, owner_id, conversation_id)
             cur = conn.execute(
                 "DELETE FROM image_conversations WHERE owner_id = ? AND conversation_id = ?",
                 (owner_id, conversation_id),
@@ -1278,6 +1279,7 @@ class ImageSQLiteStore:
 
     def clear_conversations(self, owner_id: str) -> int:
         with self.connect(immediate=True) as conn:
+            self._check_active(conn, owner_id)
             cur = conn.execute(
                 "DELETE FROM image_conversations WHERE owner_id = ?",
                 (owner_id,),
@@ -1363,7 +1365,7 @@ class ImageSQLiteStore:
                         if not isinstance(image, dict):
                             next_images.append(image)
                             continue
-                        rel = _rel_from_public_url(image.get("url"))
+                        rel = rel_from_public_url(image.get("url"))
                         if not rel or rel not in wanted or image.get("removed"):
                             next_images.append(image)
                             continue

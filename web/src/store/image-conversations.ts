@@ -14,6 +14,7 @@ export type StoredReferenceImage = {
 
 export type StoredImage = {
   id: string;
+  submissionSource?: "client" | "server";
   taskId?: string;
   batchId?: string;
   errorCode?: string;
@@ -119,6 +120,8 @@ type MutationAck = {
 function normalizeStoredImage(image: StoredImage): StoredImage {
   const normalized = {
     ...image,
+    submissionSource: image.submissionSource === "client" || image.submissionSource === "server"
+      ? image.submissionSource : undefined,
     taskId: typeof image.taskId === "string" && image.taskId ? image.taskId : undefined,
     taskStatus: image.taskStatus === "queued" || image.taskStatus === "running" ? image.taskStatus : undefined,
     url: typeof image.url === "string" && image.url ? image.url : undefined,
@@ -380,10 +383,12 @@ export async function saveImageConversations(conversations: ImageConversation[])
   });
 }
 
-export async function saveImageConversation(conversation: ImageConversation): Promise<void> {
+export async function saveImageConversation(
+  conversation: ImageConversation, options?: { createOnly?: boolean },
+): Promise<void> {
   await httpRequest<MutationAck>("/api/image-conversations", {
     method: "POST",
-    body: { conversations: [conversation] },
+    body: { conversations: [conversation], create_only: Boolean(options?.createOnly) },
   });
 }
 
@@ -392,8 +397,9 @@ export async function patchImageConversationTurns(
   turns: ImageTurn[],
   updatedAt: string,
   deleteTurnIds: string[] = [],
+  options?: { model?: string; allowCreateTurns?: boolean },
 ): Promise<void> {
-  if (turns.length === 0 && deleteTurnIds.length === 0) {
+  if (turns.length === 0 && deleteTurnIds.length === 0 && options?.model === undefined) {
     return;
   }
   await httpRequest<MutationAck>(
@@ -403,6 +409,8 @@ export async function patchImageConversationTurns(
       body: {
         turns,
         delete_turn_ids: deleteTurnIds,
+        model: options?.model,
+        allow_create_turns: options?.allowCreateTurns,
         updatedAt,
       },
     },

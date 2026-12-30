@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 import threading
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from services.config import DATA_DIR, config, validate_tag_name, validate_tag_rule_pattern
+from services.image_paths import rel_from_public_url
 from services.image_sqlite_store import card_turns, get_image_sqlite_store, is_sqlite_image_store
 from utils.log import logger
 
@@ -246,31 +246,6 @@ def get_tags_many(rels: list[str]) -> dict[str, list[str]]:
         return store.get_tags_many(rels)
     data = load_tags()
     return {rel: data[rel] for rel in rels if rel in data}
-
-
-def rel_from_public_url(value: str) -> str:
-    """把图片 URL 还原成图片存储里的相对路径（兼容 WebDAV 公网地址与同源地址）。"""
-    text = str(value or "").strip()
-    if not text:
-        return ""
-    text = text.split("?", 1)[0].split("#", 1)[0]
-    path = urlsplit(text).path
-    if not path:
-        return ""
-    public_base = str(config.get_image_storage_settings().get("public_base_url") or "").rstrip("/")
-    if public_base and text.startswith(public_base + "/"):
-        return text[len(public_base) + 1:].lstrip("/")
-    if public_base:
-        base_path = urlsplit(public_base).path.rstrip("/")
-        if base_path and path.startswith(base_path + "/"):
-            return path[len(base_path) + 1:].lstrip("/")
-    marker = "/images/"
-    index = path.find(marker)
-    if index >= 0:
-        return path[index + len(marker):].lstrip("/")
-    if path.startswith("images/"):
-        return path[len("images/"):]
-    return ""
 
 
 def apply_auto_tag_rules_for_prompt(prompt: str, rels: list[str]) -> list[str]:

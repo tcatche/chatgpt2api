@@ -21,6 +21,7 @@ type ImageSidebarProps = {
   sortBy?: ImageConversationSortBy;
   onSortByChange?: (sortBy: ImageConversationSortBy) => void;
   onCreateDraft: () => void;
+  onOpenPromptTasks?: () => void;
   onOpenFailureManager?: () => void;
   onSelectConversation: (id: string) => void;
   onDeleteConversation: (id: string) => void | Promise<void>;
@@ -78,6 +79,7 @@ export function ImageSidebar({
   sortBy = "updatedAt",
   onSortByChange,
   onCreateDraft,
+  onOpenPromptTasks,
   onOpenFailureManager,
   onSelectConversation,
   onDeleteConversation,
@@ -128,18 +130,24 @@ export function ImageSidebar({
   return (
     <aside aria-label="生图会话" className="h-full min-h-0 flex-1 overflow-hidden">
       <div className="flex h-full min-h-0 flex-col gap-3 pb-3">
-        <div className="flex items-center gap-2">
-          <Button className="flex-1 gap-1 rounded-full px-3" onClick={() => { setQuery(""); onCreateDraft(); }}>
+        <div className={cn("items-center gap-2", onOpenPromptTasks && onOpenFailureManager ? "grid grid-cols-2" : "flex")}>
+          <Button className="col-span-2 flex-1 gap-1 rounded-full px-3" onClick={() => { setQuery(""); onCreateDraft(); }}>
             <Plus className="size-4" />
             新建
           </Button>
+          {onOpenPromptTasks && (
+            <Button type="button" variant="secondary" className="gap-1.5 rounded-full px-2 text-xs" onClick={onOpenPromptTasks}>
+              <Images className="size-4 text-focus-accent" />
+              生图任务
+            </Button>
+          )}
           {onOpenFailureManager ? (
             <Button
               type="button"
               variant="secondary"
               title="跨会话失败管理（去重排查、导出与清理）"
               onClick={onOpenFailureManager}
-              className="gap-1.5 rounded-full px-3 text-xs"
+              className="gap-1 rounded-full px-1.5 text-xs"
             >
               <AlertTriangle className={cn("size-4", totalFailedCount > 0 ? "text-status-danger-fg" : "text-subtle-foreground")} />
               <span>失败管理</span>

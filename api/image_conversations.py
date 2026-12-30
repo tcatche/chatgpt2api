@@ -7,11 +7,14 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from api.support import require_identity
-from services.image_conversation_service import ActiveImageTasksConflictError, image_conversation_service
+from services.image_conversation_service import (
+    ActiveImageTasksConflictError, ConversationAlreadyExistsError, image_conversation_service,
+)
 
 
 class SaveImageConversationsRequest(BaseModel):
     conversations: list[dict[str, Any]] = Field(default_factory=list)
+    create_only: bool = False
 
 
 class UpdateConversationCardRequest(BaseModel):
@@ -27,6 +30,8 @@ class PatchImageConversationTurnsRequest(BaseModel):
     turns: list[dict[str, Any]] = Field(default_factory=list)
     delete_turn_ids: list[str] = Field(default_factory=list)
     updatedAt: str = ""
+    model: str | None = None
+    allow_create_turns: bool = True
 
 
 class SetPromptFailureMarksRequest(BaseModel):
@@ -117,11 +122,15 @@ def create_router() -> APIRouter:
         authorization: str | None = Header(default=None),
     ):
         identity = require_identity(authorization)
-        return await run_in_threadpool(
-            image_conversation_service.save_conversations,
-            identity,
-            body.conversations,
-        )
+        try:
+            return await run_in_threadpool(
+                image_conversation_service.save_conversations,
+                identity,
+                body.conversations,
+                create_only=body.create_only,
+            )
+        except ConversationAlreadyExistsError as exc:
+            raise HTTPException(status_code=409, detail={"error": str(exc)}) from exc
 
     @router.patch("/api/image-conversations/{conversation_id}/turns")
     async def patch_image_conversation_turns(
@@ -137,6 +146,7 @@ def create_router() -> APIRouter:
             body.turns,
             updated_at=body.updatedAt,
             delete_turn_ids=body.delete_turn_ids,
+            model=body.model, allow_create_turns=body.allow_create_turns,
         )
         if not result.get("found"):
             raise HTTPException(status_code=404, detail={"error": "conversation not found"})
@@ -185,15 +195,17 @@ def create_router() -> APIRouter:
     @router.delete("/api/image-conversations/{conversation_id}")
     async def delete_image_conversation(conversation_id: str, authorization: str | None = Header(default=None)):
         identity = require_identity(authorization)
-        return await run_in_threadpool(
-            image_conversation_service.delete_conversation,
-            identity,
-            conversation_id,
-        )
+        try:
+            return await run_in_threadpool(image_conversation_service.delete_conversation, identity, conversation_id)
+        except ActiveImageTasksConflictError as exc:
+            raise HTTPException(status_code=409, detail={"error": str(exc)}) from exc
 
     @router.delete("/api/image-conversations")
     async def clear_image_conversations(authorization: str | None = Header(default=None)):
         identity = require_identity(authorization)
-        return await run_in_threadpool(image_conversation_service.clear_conversations, identity)
+        try:
+            return await run_in_threadpool(image_conversation_service.clear_conversations, identity)
+        except ActiveImageTasksConflictError as exc:
+            raise HTTPException(status_code=409, detail={"error": str(exc)}) from exc
 
     return router

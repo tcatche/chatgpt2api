@@ -33,7 +33,7 @@ class ImageInputsApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             response.json(),
-            {"url": "https://cdn.test/inputs/1.png", "name": "ref.png", "type": "image/png"},
+            {"url": "https://cdn.test/inputs/1.png", "rel": "inputs/1.png", "name": "ref.png", "type": "image/png"},
         )
         save_input.assert_called_once()
 

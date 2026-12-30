@@ -72,7 +72,7 @@ function getDraggedImageFiles(dataTransfer: DataTransfer) {
   return Array.from(dataTransfer.files || []).filter(isImageFile);
 }
 
-const qualityOptions = [
+export const qualityOptions = [
   { value: "auto", label: "自动" },
   { value: "low", label: "低" },
   { value: "medium", label: "中" },
@@ -80,7 +80,7 @@ const qualityOptions = [
   { value: "xhigh", label: "超高" },
   { value: "max", label: "最高" },
 ];
-const aspectOptions = [
+export const aspectOptions = [
   { ratio: "1:1", tier: "1k", width: "1024", height: "1024", label: "1:1", icon: Square },
   { ratio: "2:3", tier: "1k", width: "1024", height: "1536", label: "2:3", icon: RectangleVertical },
   { ratio: "3:2", tier: "1k", width: "1536", height: "1024", label: "3:2", icon: RectangleHorizontal },

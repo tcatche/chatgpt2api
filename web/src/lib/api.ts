@@ -350,6 +350,7 @@ export type ImageTask = {
   error?: string;
   error_code?: string;
   progress?: string;
+  prioritized?: boolean;
   elapsed_secs?: number;
   duration_ms?: number;
 };
@@ -755,6 +756,20 @@ export async function cancelImageTasks(ids: string[]) {
     cancelled_ids: string[];
     missing_ids: string[];
   }>("/api/image-tasks/cancel", {
+    method: "POST",
+    body: { ids },
+  });
+}
+
+export async function prioritizeImageTasks(ids: string[]) {
+  if (ids.length === 0) {
+    return { prioritized: 0, skipped: 0, prioritized_ids: [] };
+  }
+  return httpRequest<{
+    prioritized: number;
+    skipped: number;
+    prioritized_ids: string[];
+  }>("/api/image-tasks/prioritize", {
     method: "POST",
     body: { ids },
   });

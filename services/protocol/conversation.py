@@ -1556,10 +1556,16 @@ def _generate_single_image(
                 conversation_id=getattr(exc, "conversation_id", ""),
             ) from exc
         except ImageTaskError as exc:
-            account_service.mark_image_result(token, False)
+            detected_code = image_error_code(str(exc))
+            cooldown_secs = (
+                max(float(config.image_failure_cooldown_secs), 60.0)
+                if detected_code == "rate_limited"
+                else 0.0
+            )
+            account_service.mark_image_result(token, False, cooldown_secs=cooldown_secs)
             raise ImageGenerationError(
                 str(exc),
-                code=image_error_code(str(exc)),
+                code=detected_code,
                 account_email=account_email,
                 conversation_id=exc.conversation_id,
             ) from exc

@@ -30,12 +30,7 @@ const ERROR_ALIASES: Partial<Record<string, ErrorReason>> = {
   rate_limit_exceeded: "rate_limited",
 };
 
-export function retryReason(turn: ImageTurn, image: StoredImage): ErrorReason | null {
-  if (!turn.prompt.trim() || turn.resultsDeleted || image.status !== "error" || image.removed || image.error === "图片已删除") return null;
-  const code = image.errorCode;
-  if (code && code !== "unknown" && Object.hasOwn(ERROR_LABELS, code)) return code as ErrorReason;
-  if (code && Object.hasOwn(ERROR_ALIASES, code)) return ERROR_ALIASES[code]!;
-  const message = image.error ?? "";
+function matchRetryReasonText(message: string): ErrorReason | null {
   if (/已取消|主动取消|用户终止|\bcancell?ed\b/i.test(message)) return "cancelled";
   if (/敏感词|审核未通过|内容违规|内容政策|内容策略|违反.{0,12}使用政策|content[_ -]polic(?:y|ies)|moderation[_ -]blocked|safety system|rejected by upstream policy/i.test(message)) return "content_rejected";
   if (/参考图|遮罩图|reference image|invalid_image/i.test(message)) return "reference_error";
@@ -43,11 +38,30 @@ export function retryReason(turn: ImageTurn, image: StoredImage): ErrorReason | 
   if (/超时|继续等待 .*仍未找到|timed? out|timeout/i.test(message)) return "timeout";
   if (/(?:没有|暂无|无)可用(?:的)?(?:账号|账户)|no available (?:account|token)|no account in the pool/i.test(message)) return "no_available_account";
   if (/额度(?:已)?(?:不足|用尽|耗尽|用完)|没有额度|无可用额度|没有可用的?生图额度|生图额度为零|no available (?:[\w.-]+ )*image quota|insufficient[_ ]quota|quota[_ ](?:exceeded|exhausted)/i.test(message)) return "quota_exhausted";
-  if (/限流|请求过于频繁|rate[_ -]?limit|too many requests|(?:^\s*|(?:HTTP(?:\/[\d.]+)?|status(?:[_ ]code)?|响应码|状态码|请求失败|HTTP错误|error)\s*[:：=]?\s*)429\b/i.test(message)) return "rate_limited";
+  if (/限流|请求过于频繁|频率限制|频次限制|速率限制|生成次数限制|rate[_ -]?limit|frequency[_ -]?limit|too many requests|(?:^\s*|(?:HTTP(?:\/[\d.]+)?|status(?:[_ ]code)?|响应码|状态码|请求失败|HTTP错误|error)\s*[:：=]?\s*)429\b/i.test(message)) return "rate_limited";
   if (/图片\s*(?:URL|链接|地址)\s*解析失败|图片下载失败|下载图片失败|(?:获取|读取)图片结果失败|image_download|download url not found|failed to download (?:the )?image|result could not be retrieved/i.test(message)) return "image_fetch_failed";
   if (/未生成图片|未返回图片|没有生成图片|(?:只|仅)返回(?:了)?(?:纯)?(?:文本|文字)|no image result found|without generating images|instead of generating an image|(?:only )?returned (?:a )?text (?:reply|description)/i.test(message)) return "no_image_generated";
   if (/上游(?:服务|服务器|内部)(?:异常|错误|不可用)|internal server error|service unavailable|upstream.{0,60}response was incomplete|bad gateway/i.test(message)) return "upstream_failure";
   if (/网络|连接失败|连接中断|连接重置|failed to fetch|network|connection (?:reset|refused|aborted|failed)|could not resolve host|failed to connect/i.test(message)) return "network_error";
+  return null;
+}
+
+export function retryReason(turn: ImageTurn, image: StoredImage): ErrorReason | null {
+  if (!turn.prompt.trim() || turn.resultsDeleted || image.status !== "error" || image.removed || image.error === "图片已删除") return null;
+  const code = image.errorCode;
+  const resolvedCode: ErrorReason | null =
+    code && code !== "unknown" && Object.hasOwn(ERROR_LABELS, code)
+      ? (code as ErrorReason)
+      : code && Object.hasOwn(ERROR_ALIASES, code)
+        ? ERROR_ALIASES[code]!
+        : null;
+  const textReason = matchRetryReasonText(image.error ?? "");
+  // 历史记录曾因“无法生成”把频率限制/额度不足误标为 content_rejected，按文本纠偏
+  if (resolvedCode === "content_rejected" && (textReason === "rate_limited" || textReason === "quota_exhausted")) {
+    return textReason;
+  }
+  if (resolvedCode) return resolvedCode;
+  if (textReason) return textReason;
   return code === "upstream_error" ? "upstream_failure" : "unknown";
 }
 

@@ -89,6 +89,14 @@ def create_router() -> APIRouter:
         identity = require_identity(authorization)
         return await run_in_threadpool(image_task_service.cancel_tasks, identity, body.ids)
 
+    @router.post("/api/image-tasks/prioritize")
+    async def prioritize_image_tasks(
+        body: ImageTaskCancelRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        identity = require_identity(authorization)
+        return await run_in_threadpool(image_task_service.prioritize_tasks, identity, body.ids)
+
     @router.post("/api/image-tasks/generations")
     async def create_generation_task(
         body: ImageGenerationTaskRequest,

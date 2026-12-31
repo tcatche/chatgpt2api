@@ -362,6 +362,8 @@ def _is_content_policy_error(error_msg: str) -> bool:
     """检查错误消息是否为内容政策违规。"""
     if not error_msg:
         return False
+    if image_error_code(error_msg) in {"rate_limited", "quota_exhausted"}:
+        return False
     msg_lower = error_msg.lower()
     return any(keyword in msg_lower for keyword in _CONTENT_POLICY_KEYWORDS)
 
@@ -2529,12 +2531,11 @@ class OpenAIBackendAPI:
         return sorted(records, key=lambda item: item["create_time"])
 
     @staticmethod
-    def _find_content_policy_error_in_conversation(data: Dict[str, Any]) -> str:
-        """从对话文档中查找内容政策违规错误消息。
+    def _find_terminal_error_in_conversation(data: Dict[str, Any]) -> tuple[str, str]:
+        """从对话文档中查找明确的终止性错误消息。
 
-        上游拒绝生成图片时，错误消息会出现在 assistant 消息的文本中。
-        本方法遍历所有 assistant/tool 消息，检查是否包含内容政策违规关键词，
-        如果匹配则返回该消息文本（截断至 500 字符），否则返回空字符串。
+        返回 (category, message)，category 为 "content_rejected" / "rate_limited" / "quota_exhausted" 之一；
+        未命中时返回 ("", "")。
         """
         mapping = data.get("mapping") or {}
         for node in mapping.values():
@@ -2544,7 +2545,6 @@ class OpenAIBackendAPI:
             if role not in {"assistant", "tool"}:
                 continue
             content = message.get("content") or {}
-            # 提取消息文本
             text_parts: list[str] = []
             if isinstance(content, dict):
                 msg_parts = content.get("parts") or []
@@ -2558,9 +2558,20 @@ class OpenAIBackendAPI:
             elif isinstance(content, str) and content.strip():
                 text_parts.append(content.strip())
             msg_text = "\n".join(text_parts)
-            if msg_text and _is_content_policy_error(msg_text):
-                return msg_text[:500]
-        return ""
+            if not msg_text:
+                continue
+            detected = image_error_code(msg_text)
+            if detected in {"rate_limited", "quota_exhausted"}:
+                return detected, msg_text[:500]
+            if _is_content_policy_error(msg_text):
+                return "content_rejected", msg_text[:500]
+        return "", ""
+
+    @staticmethod
+    def _find_content_policy_error_in_conversation(data: Dict[str, Any]) -> str:
+        """从对话文档中查找内容政策违规错误消息。"""
+        category, msg_text = OpenAIBackendAPI._find_terminal_error_in_conversation(data)
+        return msg_text if category == "content_rejected" else ""
 
     def _poll_image_results(
             self,
@@ -2693,20 +2704,29 @@ class OpenAIBackendAPI:
                     if sediment_id not in sediment_ids:
                         sediment_ids.append(sediment_id)
 
-            # 检查对话文本中是否包含内容政策违规错误
-            # 当上游拒绝生成图片时，错误消息会出现在对话文档的 assistant 消息中，
+            # 检查对话文本中是否包含内容政策违规或明确的限流/额度不足错误
+            # 当上游拒绝或限流时，错误消息会出现在对话文档的 assistant 消息中，
             # 而非 /backend-api/tasks/ 的 task error 结构中。
-            # 如果在没有找到图片文件 ID 的同时检测到内容政策违规，立即中断轮询。
+            # 如果在没有找到图片文件 ID 的同时检测到终止性错误，立即中断轮询。
             if not file_ids and not sediment_ids:
-                policy_msg = self._find_content_policy_error_in_conversation(conversation)
-                if policy_msg:
+                err_category, err_msg = self._find_terminal_error_in_conversation(conversation)
+                if err_msg:
+                    if err_category == "content_rejected":
+                        logger.warning({
+                            "event": "image_poll_conversation_text_policy_violation",
+                            "conversation_id": conversation_id,
+                            "attempt": attempt,
+                            "error_msg": err_msg[:200],
+                        })
+                        raise ImageContentPolicyError(err_msg, conversation_id or "")
                     logger.warning({
-                        "event": "image_poll_conversation_text_policy_violation",
+                        "event": "image_poll_conversation_text_terminal_error",
                         "conversation_id": conversation_id,
                         "attempt": attempt,
-                        "error_msg": policy_msg[:200],
+                        "category": err_category,
+                        "error_msg": err_msg[:200],
                     })
-                    raise ImageContentPolicyError(policy_msg, conversation_id or "")
+                    raise ImageTaskError(err_msg, conversation_id or "")
 
             logger.debug({"event": "image_poll_check", "conversation_id": conversation_id, "attempt": attempt,
                           "file_ids": file_ids, "sediment_ids": sediment_ids})

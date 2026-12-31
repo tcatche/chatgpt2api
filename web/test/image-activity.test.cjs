@@ -11,7 +11,7 @@ const compiled = ts.transpileModule(fs.readFileSync(fileName, "utf8"), {
 }).outputText;
 const activity = {};
 new Function("exports", compiled)(activity);
-const { deleteErrorsByImageIds, deriveTurnStatus, isLiveTurnImage } = activity;
+const { deleteErrorsByImageIds, deriveTurnStatus, isLiveTurnImage, retryReason } = activity;
 
 function makeTurn(id, images, extra = {}) {
   return {
@@ -90,4 +90,16 @@ test("deriveTurnStatus ignores removed placeholders when computing remaining sta
     ],
   });
   assert.deepEqual(derived, { status: "success", error: undefined });
+});
+
+test("retryReason classifies frequency limit text as rate_limited even if historically tagged content_rejected", () => {
+  const msg = "抱歉，这次暂时无法生成图片。系统触发了图像生成频率限制，需要等待约 **1 小时**后才能再次尝试。";
+  const t = makeTurn("t_rate", [
+    { id: "e1", status: "error", error: msg },
+    { id: "e2", status: "error", errorCode: "content_rejected", error: msg },
+    { id: "e3", status: "error", errorCode: "content_rejected", error: "参考图被拒绝" },
+  ]);
+  assert.equal(retryReason(t, t.images[0]), "rate_limited");
+  assert.equal(retryReason(t, t.images[1]), "rate_limited");
+  assert.equal(retryReason(t, t.images[2]), "content_rejected");
 });

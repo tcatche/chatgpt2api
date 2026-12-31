@@ -2,7 +2,7 @@
 
 import { toast } from "sonner";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Copy, Brush, Clock3, Download, Ellipsis, EyeOff, ImageIcon, ImageOff, LoaderCircle, RotateCcw, Sparkles, Star, Trash2 } from "lucide-react";
+import { ArrowUpToLine, Copy, Brush, Clock3, Download, Ellipsis, EyeOff, ImageIcon, ImageOff, LoaderCircle, RotateCcw, Sparkles, Star, Trash2 } from "lucide-react";
 
 import { getImageThumbnailUrl } from "@/components/image-thumbnail";
 import { Button } from "@/components/ui/button";
@@ -80,6 +80,8 @@ type ImageResultsProps = CoverActions & {
   onReuseTurnConfig: (conversationId: string, turnId: string) => void | Promise<void>;
   onRegenerateTurn: (conversationId: string, turnId: string) => void | Promise<void>;
   onRetryImage: (conversationId: string, turnId: string, imageId: string) => void | Promise<void>;
+  onPrioritizeTasks?: (conversationId: string, taskIds: string[]) => void | Promise<void>;
+  prioritizedTaskIds?: ReadonlySet<string>;
   onDismissErrors: (conversationId: string, turnId: string) => void | Promise<void>;
   favoriteUrls: Record<string, boolean>;
   onToggleFavorite: (url: string) => void | Promise<void>;
@@ -238,6 +240,8 @@ type ImageTurnCardProps = CoverActions & {
   onReuseTurnConfig: (conversationId: string, turnId: string) => void | Promise<void>;
   onRegenerateTurn: (conversationId: string, turnId: string) => void | Promise<void>;
   onRetryImage: (conversationId: string, turnId: string, imageId: string) => void | Promise<void>;
+  onPrioritizeTasks?: (conversationId: string, taskIds: string[]) => void | Promise<void>;
+  prioritizedTaskIds?: ReadonlySet<string>;
   onDismissErrors: (conversationId: string, turnId: string) => void | Promise<void>;
   onToggleFavorite: (url: string) => void | Promise<void>;
   onUpdateImageDimensions: (id: string, width: number, height: number) => void;
@@ -282,6 +286,8 @@ const ImageTurnCard = memo(function ImageTurnCard({
   onReuseTurnConfig,
   onRegenerateTurn,
   onRetryImage,
+  onPrioritizeTasks,
+  prioritizedTaskIds,
   onDismissErrors,
   onToggleFavorite,
   onUpdateImageDimensions,
@@ -290,6 +296,19 @@ const ImageTurnCard = memo(function ImageTurnCard({
   const referenceLightboxImages = useMemo(() => buildTurnLightboxImages(turn, "references"), [turn]);
   const successfulTurnImages = useMemo(() => buildTurnLightboxImages(turn, "results"), [turn]);
   const isTurnInProgress = turn.status === "queued" || turn.status === "generating";
+  const queuedTurnTaskIds = useMemo(
+    () =>
+      turn.resultsDeleted
+        ? []
+        : turn.images
+            .filter((image) => !image.removed && image.status === "loading" && (image.taskStatus || (turn.status === "queued" ? "queued" : "running")) === "queued")
+            .map((image) => image.taskId || image.id),
+    [turn.images, turn.resultsDeleted, turn.status],
+  );
+  const allQueuedPrioritized =
+    queuedTurnTaskIds.length > 0 &&
+    Boolean(prioritizedTaskIds) &&
+    queuedTurnTaskIds.every((id) => prioritizedTaskIds!.has(id));
   const aspectRatio = useMemo(() => resolveAspectRatio(turn.ratio, turn.size), [turn.ratio, turn.size]);
 
   return (
@@ -310,6 +329,23 @@ const ImageTurnCard = memo(function ImageTurnCard({
         <span className="hidden font-mono lg:inline">{turn.model} · {turn.count} 张</span>
         {!turn.resultsDeleted && (
               <span className="ml-auto flex items-center gap-0.5">
+                {queuedTurnTaskIds.length > 0 && onPrioritizeTasks ? (
+                  <button
+                    type="button"
+                    onClick={() => void onPrioritizeTasks(conversationId, queuedTurnTaskIds)}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-medium transition-colors",
+                      allQueuedPrioritized
+                        ? "bg-focus-accent/12 text-focus-accent hover:bg-focus-accent/20"
+                        : "text-focus-accent hover:bg-surface-sunken",
+                    )}
+                    title={queuedTurnTaskIds.length > 1 ? `将本轮 ${queuedTurnTaskIds.length} 张排队图一起插队到最前面` : "将本轮排队图插队到最前面"}
+                    aria-label="优先本轮"
+                  >
+                    <ArrowUpToLine className="size-3" />
+                    <span>{allQueuedPrioritized ? "已优先" : queuedTurnTaskIds.length > 1 ? `优先本轮 (${queuedTurnTaskIds.length})` : "优先"}</span>
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   onClick={() => void onReuseTurnConfig(conversationId, turn.id)}
@@ -568,6 +604,8 @@ const ImageTurnCard = memo(function ImageTurnCard({
                 const imageTaskStatus = image.taskStatus || (turn.status === "queued" ? "queued" : "running");
                 const imageStatusLabel = imageTaskStatus === "queued" ? "排队中" : getProgressLabel(image.progress);
                 const showElapsed = imageTaskStatus === "running" && image.elapsedSecs != null;
+                const taskKey = image.taskId || image.id;
+                const isPrioritized = imageTaskStatus === "queued" && Boolean(prioritizedTaskIds?.has(taskKey));
                 return (
                   <div key={image.id} className="overflow-hidden rounded-[20px] bg-surface shadow-[var(--card-shadow)]">
                     <div
@@ -588,6 +626,22 @@ const ImageTurnCard = memo(function ImageTurnCard({
                         <p className="text-xs leading-4 text-subtle-foreground sm:text-xs">
                           {imageStatusLabel}
                         </p>
+                        {imageTaskStatus === "queued" && onPrioritizeTasks ? (
+                          <button
+                            type="button"
+                            onClick={() => void onPrioritizeTasks(conversationId, [taskKey])}
+                            title={isPrioritized ? "已在优先队列，点击可再次置顶" : "将这张图插队到最前面，下次空闲优先执行"}
+                            className={cn(
+                              "mt-0.5 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors",
+                              isPrioritized
+                                ? "bg-focus-accent/15 text-focus-accent hover:bg-focus-accent/25"
+                                : "bg-surface text-foreground hover:bg-surface/80",
+                            )}
+                          >
+                            <ArrowUpToLine className="size-3" />
+                            {isPrioritized ? "已优先" : "插队"}
+                          </button>
+                        ) : null}
                       </div>
                     </div>
                     {showElapsed ? (
@@ -639,6 +693,8 @@ export const ImageResults = memo(function ImageResults({
   onReuseTurnConfig,
   onRegenerateTurn,
   onRetryImage,
+  onPrioritizeTasks,
+  prioritizedTaskIds,
   onDismissErrors,
   favoriteUrls,
   onToggleFavorite,
@@ -741,6 +797,8 @@ export const ImageResults = memo(function ImageResults({
             onReuseTurnConfig={onReuseTurnConfig}
             onRegenerateTurn={onRegenerateTurn}
             onRetryImage={onRetryImage}
+            onPrioritizeTasks={onPrioritizeTasks}
+            prioritizedTaskIds={prioritizedTaskIds}
             onDismissErrors={onDismissErrors}
             onToggleFavorite={onToggleFavorite}
             onUpdateImageDimensions={updateImageDimensions}

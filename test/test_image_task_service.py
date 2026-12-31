@@ -59,6 +59,7 @@ class ImageTaskServiceTests(unittest.TestCase):
             ("号池中没有可用账号或所有账号均被限流", "no_available_account"),
             ("ChatGPT 生图超时，可能被限流", "timeout"),
             ("请求失败 429", "rate_limited"),
+            ("抱歉，这次暂时无法生成图片。系统触发了图像生成频率限制，需要等待约 **1 小时**后才能再次尝试。", "rate_limited"),
             ("Connection reset by peer", "network_error"),
             ("未找到参考图", "reference_error"),
             ("已取消", "cancelled"),
@@ -87,6 +88,19 @@ class ImageTaskServiceTests(unittest.TestCase):
         self.assertEqual(image_error_code("生成超时", "upstream_error"), "timeout")
         self.assertEqual(image_error_code("上游错误", "upstream_text_reply"), "no_image_generated")
         self.assertEqual(image_error_code("图片下载失败", "unknown"), "image_fetch_failed")
+        self.assertEqual(
+            image_error_code(
+                "抱歉，这次暂时无法生成图片。系统触发了图像生成频率限制，需要等待约 **1 小时**后才能再次尝试。",
+                "content_rejected",
+            ),
+            "rate_limited",
+        )
+        from services.openai_backend_api import OpenAIBackendAPI, _is_content_policy_error
+        freq_msg = "抱歉，这次暂时无法生成图片。系统触发了图像生成频率限制，需要等待约 **1 小时**后才能再次尝试。"
+        self.assertFalse(_is_content_policy_error(freq_msg))
+        conv_doc = {"mapping": {"n1": {"message": {"author": {"role": "assistant"}, "content": {"parts": [freq_msg]}}}}}
+        self.assertEqual(OpenAIBackendAPI._find_content_policy_error_in_conversation(conv_doc), "")
+        self.assertEqual(OpenAIBackendAPI._find_terminal_error_in_conversation(conv_doc), ("rate_limited", freq_msg))
         with tempfile.TemporaryDirectory() as tmp_dir:
             handler = mock.Mock(side_effect=ImageGenerationError("参考图被拒绝", code="content_policy_violation"))
             service = self.make_service(Path(tmp_dir) / "tasks.json", handler)
@@ -564,6 +578,53 @@ class ImageTaskServiceTests(unittest.TestCase):
                     wait_for_task(service, OTHER_OWNER, "other1", "success")
                     self.assertEqual(service.get_active_summary(OWNER), {"queued": 0, "running": 0, "active": 0})
                     self.assertEqual(service.get_active_summary(OTHER_OWNER), {"queued": 0, "running": 0, "active": 0})
+
+    def test_prioritize_tasks_moves_selected_queued_tasks_to_front_in_order(self):
+        started = threading.Event()
+        gate = threading.Event()
+        executed: list[str] = []
+
+        def handler(payload):
+            prompt = str(payload.get("prompt") or "")
+            executed.append(prompt)
+            if prompt == "p1":
+                started.set()
+                gate.wait(timeout=3.0)
+            return {"data": [{"url": f"http://example.test/{prompt}.png"}]}
+
+        with tempfile.TemporaryDirectory() as tmp_dir, \
+             mock.patch.object(config, "data", {**config.data, "image_max_concurrency": 1}):
+            service = self.make_service(Path(tmp_dir) / "image_tasks.json", handler)
+            for idx in range(1, 6):
+                service.submit_generation(
+                    OWNER,
+                    client_task_id=f"t{idx}",
+                    prompt=f"p{idx}",
+                    model="gpt-image-2",
+                    size=None,
+                    base_url="http://local.test",
+                )
+            self.assertTrue(started.wait(timeout=2.0))
+            wait_for_task(service, OWNER, "t1", "running")
+
+            # 非 owner 无法插队他人的任务
+            other_res = service.prioritize_tasks(OTHER_OWNER, ["t4", "t5"])
+            self.assertEqual(other_res, {"prioritized": 0, "skipped": 2, "prioritized_ids": []})
+
+            # 将 t4, t5 作为一整轮插队到最前面，running 的 t1 自动跳过
+            res = service.prioritize_tasks(OWNER, ["t1", "t4", "t5"])
+            self.assertEqual(res["prioritized"], 2)
+            self.assertEqual(res["skipped"], 1)
+            self.assertEqual(res["prioritized_ids"], ["t4", "t5"])
+            listed = {item["id"]: item for item in service.list_tasks(OWNER, ["t2", "t4", "t5"])["items"]}
+            self.assertTrue(listed["t4"].get("prioritized"))
+            self.assertTrue(listed["t5"].get("prioritized"))
+            self.assertFalse(listed["t2"].get("prioritized"))
+
+            gate.set()
+            for idx in range(1, 6):
+                wait_for_task(service, OWNER, f"t{idx}", "success")
+            self.assertEqual(executed, ["p1", "p4", "p5", "p2", "p3"])
 
 
 if __name__ == "__main__":

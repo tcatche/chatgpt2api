@@ -4,7 +4,7 @@ import { WorkspaceMenu } from "@/components/shell/mobile-tab-bar";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import { Images, ListOrdered } from "lucide-react";
-import { ArrowUp, Brush, ChevronDown, ImagePlus, Info, Plus, RectangleHorizontal, RectangleVertical, Square, X } from "lucide-react";
+import { ArrowUp, Brush, ChevronDown, ImagePlus, Info, LoaderCircle, Plus, RectangleHorizontal, RectangleVertical, Square, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type RefObject } from "react";
 
 import { ImageLightbox } from "@/components/image-lightbox";
@@ -47,7 +47,8 @@ type ImageComposerProps = {
   onImageHeightChange: (value: string) => void;
   onImageQualityChange: (value: string) => void;
   onImageModelChange: (value: ImageModel) => void;
-  onSubmit: () => void | Promise<void>;
+  submitting?: boolean;
+  onSubmit: () => boolean | void | Promise<boolean | void>;
   onReferenceImageChange: (files: File[]) => void | Promise<void>;
   onRemoveReferenceImage: (index: number) => void;
   onOpenSketch: () => void;
@@ -133,6 +134,7 @@ export function ImageComposer({
   onImageHeightChange,
   onImageQualityChange,
   onImageModelChange,
+  submitting = false,
   onSubmit,
   onReferenceImageChange,
   onRemoveReferenceImage,
@@ -327,10 +329,14 @@ export function ImageComposer({
   const showMobileExpanded = isMobileExpanded || isSizeMenuOpen || isDraggingImage;
   const attachmentCount = referenceImages.length + maskImages.length;
 
-  const handleComposerSubmit = () => {
-    setIsMobileExpanded(false);
-    textareaRef.current?.blur();
-    void onSubmit();
+  const handleComposerSubmit = async () => {
+    if (submitting) return;
+    const submitted = await onSubmit();
+    if (submitted !== false) {
+      setIsSizeMenuOpen(false);
+      setIsMobileExpanded(false);
+      textareaRef.current?.blur();
+    }
   };
 
   const firstAttachment = referenceImages[0] ?? maskImages[0];
@@ -728,12 +734,21 @@ export function ImageComposer({
                   </button>
                   <Button
                     type="button"
-                    onClick={handleComposerSubmit}
-                    disabled={!prompt.trim()}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => void handleComposerSubmit()}
+                    disabled={!prompt.trim() || submitting}
                     className="h-10 gap-1 rounded-full px-4 sm:px-5"
                     aria-label={referenceImages.length > 0 ? "编辑图片" : "生成图片"}
                   >
-                    生成 <ArrowUp className="size-4" />
+                    {submitting ? (
+                      <>
+                        提交中 <LoaderCircle className="size-4 animate-spin" />
+                      </>
+                    ) : (
+                      <>
+                        生成 <ArrowUp className="size-4" />
+                      </>
+                    )}
                   </Button>
                 </div>
               </div>

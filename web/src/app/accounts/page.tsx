@@ -169,14 +169,14 @@ function RecoveryTimeline({ counts, selected, onChange }: {
 }
 
 const sortColumns = [
-  { key: "created_at", label: "创建时间", width: "w-32" },
-  { key: "quota", label: "额度", width: "w-24" },
-  { key: "restore_at", label: "恢复时间", width: "w-40" },
-  { key: "expires_at", label: "Token 过期", width: "w-40" },
-  { key: "image_inflight", label: "在途", width: "w-20" },
-  { key: "success", label: "成功", width: "w-20" },
-  { key: "fail", label: "失败", width: "w-20" },
-  { key: "abnormal_count", label: "异常次数", width: "w-28" },
+  { key: "created_at", label: "创建时间", width: "w-24" },
+  { key: "quota", label: "额度", width: "w-14" },
+  { key: "restore_at", label: "恢复时间", width: "w-28" },
+  { key: "expires_at", label: "Token 过期", width: "w-28" },
+  { key: "image_inflight", label: "在途", width: "w-14" },
+  { key: "success", label: "成功", width: "w-14" },
+  { key: "fail", label: "失败", width: "w-14" },
+  { key: "abnormal_count", label: "异常次数", width: "w-20" },
 ] as const;
 
 type SortKey = (typeof sortColumns)[number]["key"];
@@ -1370,16 +1370,16 @@ function AccountsPageContent() {
                 <table className="w-full text-left text-xs whitespace-nowrap tabular-nums [&_td:nth-child(n+6)]:text-right">
                 <thead className="sticky top-0 z-10 border-b border-border bg-surface text-xs text-muted-foreground">
                   <tr>
-                    <th className="w-12 pr-2 pl-6 py-3.5">
+                    <th className="w-10 pr-1.5 pl-4 py-3.5">
                       <Checkbox aria-label="本页全选"
                         checked={allCurrentSelected}
                         onCheckedChange={(checked) => toggleSelectAll(Boolean(checked))}
                       />
                     </th>
-                    <th className="w-64 px-2 py-3.5">账号 / Token</th>
-                    <th className="w-28 px-2 py-3.5">类型</th>
-                    <th className="w-24 px-2 py-3.5">来源</th>
-                    <th className="w-24 px-2 py-3.5">状态</th>
+                    <th className="w-44 px-2 py-3.5">账号 / Token</th>
+                    <th className="w-16 px-2 py-3.5">类型</th>
+                    <th className="w-16 px-2 py-3.5">来源</th>
+                    <th className="w-16 px-2 py-3.5">状态</th>
                     {sortColumns.map(({ key, label, width }) => {
                       const direction = sort?.key === key ? sort.direction : null;
                       const next = direction === "desc" ? "asc" : direction === "asc" ? null : "desc";
@@ -1406,7 +1406,7 @@ function AccountsPageContent() {
                         </th>
                       );
                     })}
-                    <th className="w-24 sticky right-0 bg-surface py-3.5 pr-4 pl-2">操作</th>
+                    <th className="w-14 sticky right-0 border-l border-border/60 bg-surface py-3.5 pr-4 pl-2 text-center">操作</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1417,11 +1417,11 @@ function AccountsPageContent() {
                         key={account.access_token}
                         className="border-b border-border text-sm text-muted-foreground transition-colors hover:bg-surface-sunken/45"
                       >
-                        <td className="pr-2 pl-6 py-3.5">
+                        <td className="pr-1.5 pl-4 py-3.5">
                       {selectionBox(account)}
                         </td>
                         <td className="px-2 py-3.5">
-                          <div className="w-40 xl:w-44 space-y-0.5">
+                          <div className="w-36 xl:w-40 space-y-0.5">
                             <div className="flex items-center gap-1">
                               <span
                                 className="truncate text-xs leading-5 text-foreground"
@@ -1549,33 +1549,61 @@ function AccountsPageContent() {
                             );
                           })()}
                         </td>
-                        <td className="sticky right-0 bg-surface py-3.5 pr-4 pl-2">
-                          <div className="flex items-center gap-1 text-muted-foreground">
-                            <button
-                              type="button" aria-label="编辑账号"
-                              className="rounded-full p-2 transition-colors hover:bg-surface-sunken hover:text-foreground"
-                              onClick={() => openEditDialog(account)}
-                              disabled={isUpdating}
-                            >
-                              <Pencil className="size-4" />
-                            </button>
-                            <button
-                              type="button" aria-label="刷新账号"
-                              className="rounded-full p-2 transition-colors hover:bg-surface-sunken hover:text-foreground"
-                              onClick={() => void handleRefreshAccounts([account.access_token])}
-                              disabled={isRefreshing || refreshingTokens.has(account.access_token)}
-                            >
-                              <RefreshCw className={cn("size-4", (isRefreshing || refreshingTokens.has(account.access_token)) ? "animate-spin" : "")} />
-                            </button>
-                            <button
-                              type="button" aria-label="删除账号"
-                              className="rounded-full p-2 transition-colors hover:bg-accent hover:text-status-danger-fg"
-                              onClick={() => setDeleteRequest({ scope: "single", tokens: [account.access_token] })}
-                              disabled={isDeleting}
-                            >
-                              <Trash2 className="size-4" />
-                            </button>
-                          </div>
+                        <td className="sticky right-0 border-l border-border/60 bg-surface py-3.5 pr-4 pl-2 !text-center">
+                          <Popover>
+                            <PopoverTrigger asChild>
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                className="size-8 rounded-full text-muted-foreground hover:bg-surface-sunken hover:text-foreground"
+                                aria-label="账号操作"
+                                title="账号操作"
+                              >
+                                {refreshingTokens.has(account.access_token) ? (
+                                  <LoaderCircle className="size-4 animate-spin" />
+                                ) : (
+                                  <Ellipsis className="size-4" />
+                                )}
+                              </Button>
+                            </PopoverTrigger>
+                            <PopoverContent align="end" className="grid w-44 gap-1 p-1.5 [&_button]:h-auto [&_button]:justify-start [&_button]:py-2 [&_button]:text-left">
+                              <PopoverClose asChild>
+                                <Button variant="ghost" size="sm" disabled={isUpdating} onClick={() => openEditDialog(account)}>
+                                  <Pencil className="size-3.5" />编辑状态与代理
+                                </Button>
+                              </PopoverClose>
+                              <PopoverClose asChild>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={isRefreshing || refreshingTokens.has(account.access_token)}
+                                  onClick={() => void handleRefreshAccounts([account.access_token])}
+                                >
+                                  <RefreshCw className={cn("size-3.5", (isRefreshing || refreshingTokens.has(account.access_token)) && "animate-spin")} />
+                                  刷新账号
+                                </Button>
+                              </PopoverClose>
+                              {account.status === "异常" ? (
+                                <PopoverClose asChild>
+                                  <Button variant="ghost" size="sm" disabled={busy} onClick={() => void handleReLogin([account.access_token])}>
+                                    <LogIn className="size-3.5" />尝试恢复异常
+                                  </Button>
+                                </PopoverClose>
+                              ) : null}
+                              <PopoverClose asChild>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="text-status-danger-fg hover:text-status-danger-fg"
+                                  disabled={isDeleting}
+                                  onClick={() => setDeleteRequest({ scope: "single", tokens: [account.access_token] })}
+                                >
+                                  <Trash2 className="size-3.5" />删除账号
+                                </Button>
+                              </PopoverClose>
+                            </PopoverContent>
+                          </Popover>
                         </td>
                       </tr>
                     );

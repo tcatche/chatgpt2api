@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { ChevronDown, LoaderCircle, Square, Star } from "lucide-react";
+import { ChevronDown, Star } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import type { ImageConversation } from "@/store/image-conversations";
@@ -12,13 +12,11 @@ const filters = [
   ["all", "全部"], ["loading", "进行中"], ["success", "成功"], ["error", "失败"], ["favorite", "收藏"],
 ] as const;
 
-export function ConversationActivity({ conversation, favorites, filter, onChange, stopping, onStopQueued }: {
+export function ConversationActivity({ conversation, favorites, filter, onChange }: {
   conversation: ImageConversation;
   favorites: Record<string, boolean>;
   filter: ImageFilter;
   onChange: (filter: ImageFilter) => void;
-  stopping: boolean;
-  onStopQueued: (conversationId: string) => Promise<void>;
 }) {
   const { counts, batches } = useMemo(() => imageActivity(conversation, favorites), [conversation, favorites]);
   const active = useMemo(() => Array.from(batches.keys()).filter((id) => {
@@ -92,15 +90,6 @@ export function ConversationActivity({ conversation, favorites, filter, onChange
               ))}
             </PopoverContent>
           </Popover>
-          {progress.queued > 0 && (
-            <button type="button" disabled={stopping}
-              onClick={() => void onStopQueued(conversation.id)}
-              title="只停止当前会话的排队任务，生成中的任务会继续完成"
-              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-status-danger-fg/30 bg-status-danger-fg/10 px-2 font-medium text-status-danger-fg hover:bg-status-danger-fg/15 disabled:opacity-60">
-              {stopping ? <LoaderCircle className="size-3 animate-spin" /> : <Square className="size-2.5 fill-current" />}
-              {stopping ? "停止中…" : "停止排队"}
-            </button>
-          )}
           <progress className="sr-only" aria-label="当前批次完成进度" value={percent} max={100} />
         </div>
       ) : null}

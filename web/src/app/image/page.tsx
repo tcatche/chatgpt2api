@@ -43,6 +43,7 @@ import {
   fetchImageTags,
   fetchImageTasks,
   lookupImageTags,
+  prioritizeImageTasks,
   setImageFavorite,
   setImageTags,
   submitImageTaskBatch,
@@ -587,6 +588,8 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
   const actionLocksRef = useRef<Set<string>>(new Set());
   const submittingChunks = useRef(new Map<string, ReturnType<typeof submitImageTaskBatch>>());
   const [stoppingQueues, setStoppingQueues] = useState<Set<string>>(new Set());
+  const [prioritizingQueues, setPrioritizingQueues] = useState<Set<string>>(new Set());
+  const [prioritizedTaskIds, setPrioritizedTaskIds] = useState<Set<string>>(new Set());
   const batchExecutingRef = useRef(false);
   const conversationsRef = useRef<ImageConversationSummary[]>([]);
   const refreshRevision = useRef(0);
@@ -633,6 +636,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
   const [isConversationLoading, setIsConversationLoading] = useState(false);
   const [pendingBatch, setPendingBatch] = useState<PendingBatch | null>(null);
   const [isExecutingBatch, setIsExecutingBatch] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [isLoadingHistory, setIsLoadingHistory] = useState(true);
   const [lightboxImages, setLightboxImages] = useState<ImageLightboxItem[]>([]);
   const [lightboxGroup, setLightboxGroup] = useState<{ turnId: string; kind: ImageLightboxGroupKind } | null>(null);
@@ -2896,6 +2900,68 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
     [refreshAffectedConversations, updateConversation],
   );
 
+  const handlePrioritizeTasks = useCallback(
+    async (conversationId: string, taskIds: string[]) => {
+      const uniqueIds = Array.from(new Set(taskIds.filter(Boolean)));
+      if (!uniqueIds.length) return;
+      const lockKey = "prioritize:" + conversationId;
+      if (actionLocksRef.current.has(lockKey)) return;
+      actionLocksRef.current.add(lockKey);
+      setPrioritizingQueues((prev) => new Set(prev).add(conversationId));
+      try {
+        const submitting = submittingChunks.current.get(conversationId);
+        if (submitting) await submitting.catch(() => undefined);
+        const result = await prioritizeImageTasks(uniqueIds);
+        if (result.prioritized_ids.length > 0) {
+          setPrioritizedTaskIds((prev) => {
+            const next = new Set(prev);
+            for (const id of result.prioritized_ids) next.add(id);
+            return next;
+          });
+          showImageAction(
+            result.prioritized_ids.length > 1
+              ? `已将 ${result.prioritized_ids.length} 张排队图插队到最前面，下次空闲优先执行`
+              : "已插队到最前面，下次空闲优先执行",
+          );
+        } else {
+          toast.message("所选任务已开始生成或已完成，无需插队");
+        }
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "插队失败");
+      } finally {
+        actionLocksRef.current.delete(lockKey);
+        setPrioritizingQueues((prev) => {
+          const next = new Set(prev);
+          next.delete(conversationId);
+          return next;
+        });
+      }
+    },
+    [],
+  );
+
+  const handlePrioritizeConversationQueued = useCallback(
+    async (conversationId: string) => {
+      const conversation = hydratedConversationsRef.current.get(conversationId);
+      if (!conversation) return;
+      const ids: string[] = [];
+      for (const turn of conversation.turns) {
+        if (turn.resultsDeleted) continue;
+        for (const image of turn.images) {
+          if (!image.removed && image.status === "loading" && loadingState(turn, image) === "queued") {
+            ids.push(image.taskId || image.id);
+          }
+        }
+      }
+      if (!ids.length) {
+        toast.message("当前会话没有排队中的任务");
+        return;
+      }
+      await handlePrioritizeTasks(conversationId, ids);
+    },
+    [handlePrioritizeTasks],
+  );
+
   const handleRetryImage = useCallback(
     async (conversationId: string, turnId: string, imageId: string) => {
       const lockKey = `retry-image:${conversationId}:${turnId}:${imageId}`;
@@ -3093,134 +3159,137 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
     }
   };
 
-  const handleSubmit = async () => {
-    // 提交节流：1.2 秒内重复点击直接忽略，避免并发创建多个会话
+  const handleSubmit = async (): Promise<boolean> => {
     if (submitLockRef.current) {
-      return;
+      return false;
     }
-    submitLockRef.current = true;
-    window.setTimeout(() => {
-      submitLockRef.current = false;
-    }, 1200);
     const prompt = imagePrompt.trim();
     if (!prompt) {
       toast.error("请输入提示词");
-      return;
+      return false;
     }
 
     const prompts = splitBatchPrompts(prompt);
     if (prompts.length === 0) {
       toast.error("请输入提示词");
-      return;
+      return false;
     }
 
-    const submittedDraftKey = selectedConversationId ?? "__draft__";
-    const submission: SubmittedDraft = {
-      submittedDraftKey,
-      submittedVersion: composerVersionRef.current,
-      snapshot: drafts.get(submittedDraftKey),
-    };
-    const effectiveImageMode: ImageConversationMode = referenceImages.length > 0 ? "edit" : "generate";
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+    try {
+      const submittedDraftKey = selectedConversationId ?? "__draft__";
+      const submission: SubmittedDraft = {
+        submittedDraftKey,
+        submittedVersion: composerVersionRef.current,
+        snapshot: drafts.get(submittedDraftKey),
+      };
+      const effectiveImageMode: ImageConversationMode = referenceImages.length > 0 ? "edit" : "generate";
 
-    let targetConversation = selectedConversationId
-      ? hydratedConversationsRef.current.get(selectedConversationId) ?? null
-      : null;
-    if (selectedConversationId && !targetConversation) {
-      targetConversation = await hydrateConversation(selectedConversationId);
-    }
-    if (selectedConversationId && !targetConversation) {
-      toast.error("当前会话读取失败，请重试后再发送");
-      return;
-    }
+      let targetConversation = selectedConversationId
+        ? hydratedConversationsRef.current.get(selectedConversationId) ?? null
+        : null;
+      if (selectedConversationId && !targetConversation) {
+        targetConversation = await hydrateConversation(selectedConversationId);
+      }
+      if (selectedConversationId && !targetConversation) {
+        toast.error("当前会话读取失败，请重试后再发送");
+        return false;
+      }
 
-    const imageSize = `${imageWidth || 1024}x${imageHeight || 1024}`;
-    if (prompts.length > 1) {
-      setPendingBatch({
-        ...submission,
-        prompts,
-        count: parsedCount,
+      const imageSize = `${imageWidth || 1024}x${imageHeight || 1024}`;
+      if (prompts.length > 1) {
+        setPendingBatch({
+          ...submission,
+          prompts,
+          count: parsedCount,
+          model: targetConversation?.model || imageModel,
+          mode: effectiveImageMode,
+          size: imageSize,
+          ratio: imageRatio,
+          tier: imageTier,
+          quality: imageQuality,
+          referenceImages: effectiveImageMode === "edit" ? referenceImages : [],
+          maskImages: effectiveImageMode === "edit" ? maskImages : [],
+          conversationId: targetConversation?.id ?? createId(),
+          targetConversation,
+        });
+        return true;
+      }
+
+      let resolvedReferences: StoredReferenceImage[] = [];
+      let resolvedMasks: StoredReferenceImage[] = [];
+      if (effectiveImageMode === "edit") {
+        try {
+          resolvedReferences = await uploadReferenceImages(referenceImages);
+          resolvedMasks = await uploadReferenceImages(maskImages);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "参考图上传失败";
+          toast.error(`参考图上传失败：${message}`);
+          return false;
+        }
+      }
+
+      if (targetConversation) {
+        targetConversation = hydratedConversationsRef.current.get(targetConversation.id) ?? null;
+        if (!targetConversation) {
+          toast.error("会话已变更，请重新选择后提交");
+          return false;
+        }
+      }
+      const now = new Date().toISOString();
+      const conversationId = targetConversation?.id ?? createId();
+      const turnId = createId();
+      const singlePrompt = prompts[0] ?? prompt;
+      const draftTurn: ImageTurn = {
+        id: turnId,
+        prompt: singlePrompt,
         model: targetConversation?.model || imageModel,
         mode: effectiveImageMode,
+        referenceImages: resolvedReferences,
+        maskImages: resolvedMasks,
+        count: parsedCount,
         size: imageSize,
         ratio: imageRatio,
         tier: imageTier,
         quality: imageQuality,
-        referenceImages: effectiveImageMode === "edit" ? referenceImages : [],
-        maskImages: effectiveImageMode === "edit" ? maskImages : [],
-        conversationId: targetConversation?.id ?? createId(),
-        targetConversation,
-      });
-      return;
-    }
-
-    let resolvedReferences: StoredReferenceImage[] = [];
-    let resolvedMasks: StoredReferenceImage[] = [];
-    if (effectiveImageMode === "edit") {
-      try {
-        resolvedReferences = await uploadReferenceImages(referenceImages);
-        resolvedMasks = await uploadReferenceImages(maskImages);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "参考图上传失败";
-        toast.error(`参考图上传失败：${message}`);
-        return;
-      }
-    }
-
-    if (targetConversation) {
-      targetConversation = hydratedConversationsRef.current.get(targetConversation.id) ?? null;
-      if (!targetConversation) {
-        toast.error("会话已变更，请重新选择后提交");
-        return;
-      }
-    }
-    const now = new Date().toISOString();
-    const conversationId = targetConversation?.id ?? createId();
-    const turnId = createId();
-    const singlePrompt = prompts[0] ?? prompt;
-    const draftTurn: ImageTurn = {
-      id: turnId,
-      prompt: singlePrompt,
-      model: targetConversation?.model || imageModel,
-      mode: effectiveImageMode,
-      referenceImages: resolvedReferences,
-      maskImages: resolvedMasks,
-      count: parsedCount,
-      size: imageSize,
-      ratio: imageRatio,
-      tier: imageTier,
-      quality: imageQuality,
-      images: createLoadingImages(turnId, parsedCount, now),
-      createdAt: now,
-      status: "queued",
-    };
-
-    const baseConversation: ImageConversation = targetConversation
-      ? {
-          ...targetConversation,
-          model: targetConversation.model || imageModel,
-          updatedAt: now,
-          turns: [...targetConversation.turns, draftTurn],
-        }
-      : {
-          id: conversationId,
-          title: buildConversationTitle(singlePrompt),
-          model: imageModel,
-          createdAt: now,
-          updatedAt: now,
-          turns: [draftTurn],
+        images: createLoadingImages(turnId, parsedCount, now),
+        createdAt: now,
+        status: "queued",
       };
 
-    if (!await persistConversation(baseConversation, !targetConversation)) return;
-    finishSubmission(conversationId, submission);
-    void runConversationQueue(conversationId);
+      const baseConversation: ImageConversation = targetConversation
+        ? {
+            ...targetConversation,
+            model: targetConversation.model || imageModel,
+            updatedAt: now,
+            turns: [...targetConversation.turns, draftTurn],
+          }
+        : {
+            id: conversationId,
+            title: buildConversationTitle(singlePrompt),
+            model: imageModel,
+            createdAt: now,
+            updatedAt: now,
+            turns: [draftTurn],
+        };
 
-    const targetStats = getImageConversationStats(baseConversation);
-    if (targetStats.running > 0 || targetStats.queued > 1) {
-      toast.success("已加入当前对话队列");
-    } else if (!targetConversation) {
-      toast.success("已创建新对话并开始处理");
-    } else {
-      toast.success("已发送到当前对话");
+      if (!await persistConversation(baseConversation, !targetConversation)) return false;
+      finishSubmission(conversationId, submission);
+      void runConversationQueue(conversationId);
+
+      const targetStats = getImageConversationStats(baseConversation);
+      if (targetStats.running > 0 || targetStats.queued > 1) {
+        toast.success("已加入当前对话队列");
+      } else if (!targetConversation) {
+        toast.success("已创建新对话并开始处理");
+      } else {
+        toast.success("已发送到当前对话");
+      }
+      return true;
+    } finally {
+      submitLockRef.current = false;
+      setIsSubmitting(false);
     }
   };
 
@@ -3356,6 +3425,8 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
                 onBatchRegenerateFavorites={handleBatchRegenerateFavorites}
                 stopping={stoppingQueues.has(selectedConversation?.id ?? "")}
                 onStopQueued={handleStopQueued}
+                prioritizing={prioritizingQueues.has(selectedConversation?.id ?? "")}
+                onPrioritizeQueued={handlePrioritizeConversationQueued}
                 formatConversationTime={formatConversationTime}
               />
             </div>
@@ -3365,8 +3436,6 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
                 conversation={selectedConversation}
                 favorites={favoriteUrls}
                 filter={filter}
-                stopping={stoppingQueues.has(selectedConversation.id)}
-                onStopQueued={handleStopQueued}
                 onChange={(next) => {
                   setFilter(next);
                   setKeepFromTurnId(undefined);
@@ -3407,6 +3476,8 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
                   onReuseTurnConfig={handleReuseTurnConfig}
                   onRegenerateTurn={handleRegenerateTurn}
                   onRetryImage={handleRetryImage}
+                  onPrioritizeTasks={handlePrioritizeTasks}
+                  prioritizedTaskIds={prioritizedTaskIds}
                   onDismissErrors={handleDismissErrors}
                   favoriteUrls={favoriteUrls}
                   onToggleFavorite={handleToggleFavorite}
@@ -3454,6 +3525,7 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
             onImageHeightChange={setImageHeight}
             onImageQualityChange={setImageQuality}
             onImageModelChange={(model) => void handleConversationModelChange(model)}
+            submitting={isSubmitting}
             onSubmit={handleSubmit}
             onReferenceImageChange={handleReferenceImageChange}
             onRemoveReferenceImage={handleRemoveReferenceImage}

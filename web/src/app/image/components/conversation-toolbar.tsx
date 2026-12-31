@@ -2,7 +2,7 @@
 
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, Download, Ellipsis, ListChecks, LoaderCircle, Replace, RotateCcw, SlidersHorizontal, Square, Star, Trash2 } from "lucide-react";
+import { ArrowUpToLine, ChevronDown, Download, Ellipsis, ListChecks, LoaderCircle, Replace, RotateCcw, SlidersHorizontal, Square, Star, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -191,6 +191,8 @@ export type ConversationToolbarProps = {
   onBatchRegenerateFavorites: (conversationId: string) => void | Promise<void>;
   stopping: boolean;
   onStopQueued: (conversationId: string) => Promise<void>;
+  prioritizing?: boolean;
+  onPrioritizeQueued?: (conversationId: string) => Promise<void>;
   formatConversationTime: (value: string) => string;
   mobileTarget: HTMLDivElement | null;
 };
@@ -205,6 +207,8 @@ export const ConversationToolbar = memo(function ConversationToolbar({
   onBatchRegenerateFavorites,
   stopping,
   onStopQueued,
+  prioritizing = false,
+  onPrioritizeQueued,
   formatConversationTime,
   mobileTarget,
 }: ConversationToolbarProps) {
@@ -502,7 +506,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
             title="会话操作与导出"
             aria-label="会话操作与导出"
           >
-            {batchSubmitting || stopping ? (
+            {batchSubmitting || stopping || prioritizing ? (
               <LoaderCircle className="size-3 animate-spin sm:size-3.5" />
             ) : (
               <Ellipsis className="size-4" />
@@ -520,6 +524,29 @@ export const ConversationToolbar = memo(function ConversationToolbar({
           <div className="px-2.5 pb-1 pt-1 text-xs font-medium text-subtle-foreground">
             批量与任务
           </div>
+          {queuedImageCount > 0 && onPrioritizeQueued ? (
+            <button
+              type="button"
+              disabled={prioritizing || stopping}
+              onClick={() => {
+                setMenuOpen(false);
+                void onPrioritizeQueued(conversation.id);
+              }}
+              className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left text-foreground transition-colors hover:bg-surface-sunken disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <span className="mt-0.5 text-focus-accent">
+                {prioritizing ? <LoaderCircle className="size-3.5 animate-spin" /> : <ArrowUpToLine className="size-3.5" />}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-xs font-medium">
+                  优先执行本会话（{queuedImageCount}）
+                </span>
+                <span className="mt-0.5 block text-xs leading-4 text-subtle-foreground">
+                  将本会话全部排队任务插队到最前面，下次空闲优先执行
+                </span>
+              </span>
+            </button>
+          ) : null}
           {queuedImageCount > 0 ? (
             <button
               type="button"

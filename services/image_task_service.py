@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import json
 import mimetypes
-import queue
 import sqlite3
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -128,6 +128,8 @@ def _public_task(task: dict[str, Any]) -> dict[str, Any]:
         item["error_code"] = image_error_code(item["error"], task.get("error_code"))
     if task.get("progress"):
         item["progress"] = task.get("progress")
+    if task.get("prioritized") and task.get("status") == TASK_STATUS_QUEUED:
+        item["prioritized"] = True
     if task.get("duration_ms") is not None:
         item["duration_ms"] = task.get("duration_ms")
     if task.get("status") in (TASK_STATUS_RUNNING, TASK_STATUS_QUEUED):
@@ -171,7 +173,8 @@ class ImageTaskService:
         self._lock = conversation_service._lock if conversation_service and not sqlite_store else threading.RLock()
         self._tasks: dict[str, dict[str, Any]] = {}
         self._last_cleanup_ts = 0.0
-        self._queue: queue.Queue[tuple[str, str, dict[str, Any], dict[str, object], str]] = queue.Queue()
+        self._queue: deque[tuple[str, str, dict[str, Any], dict[str, object], str]] = deque()
+        self._queue_cond = threading.Condition()
         self._worker_lock = threading.Lock()
         self._workers: list[threading.Thread] = []
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -462,6 +465,56 @@ class ImageTaskService:
             "missing_ids": missing_ids,
         }
 
+    def prioritize_tasks(self, identity: dict[str, object], task_ids: list[str]) -> dict[str, Any]:
+        """将当前用户仍在排队中的指定任务挪到内存队列最前面，保持传入先后顺序。"""
+        task_ids = list(dict.fromkeys(filter(None, map(_clean, task_ids))))
+        if not task_ids:
+            return {"prioritized": 0, "skipped": 0, "prioritized_ids": []}
+        owner = _owner_id(identity)
+        target_order: dict[str, int] = {}
+        target_id_by_key: dict[str, str] = {}
+        with self._lock:
+            for idx, task_id in enumerate(task_ids):
+                key = _task_key(owner, task_id)
+                task = self._tasks.get(key)
+                if task is not None and task.get("status") == TASK_STATUS_QUEUED and not task.get("cancelled"):
+                    target_order[key] = idx
+                    target_id_by_key[key] = task_id
+
+        if not target_order:
+            return {"prioritized": 0, "skipped": len(task_ids), "prioritized_ids": []}
+
+        moved_keys: set[str] = set()
+        with self._queue_cond:
+            matched: list[tuple[str, str, dict[str, Any], dict[str, object], str]] = []
+            remaining: deque[tuple[str, str, dict[str, Any], dict[str, object], str]] = deque()
+            for job in self._queue:
+                if job[0] in target_order:
+                    matched.append(job)
+                    moved_keys.add(job[0])
+                else:
+                    remaining.append(job)
+            if matched:
+                matched.sort(key=lambda job: target_order[job[0]])
+                self._queue = deque(matched)
+                self._queue.extend(remaining)
+                self._queue_cond.notify_all()
+
+        prioritized_ids: list[str] = []
+        if moved_keys:
+            with self._lock:
+                for key in sorted(moved_keys, key=lambda k: target_order[k]):
+                    task = self._tasks.get(key)
+                    if task is not None and task.get("status") == TASK_STATUS_QUEUED and not task.get("cancelled"):
+                        task["prioritized"] = True
+                        prioritized_ids.append(target_id_by_key[key])
+
+        return {
+            "prioritized": len(prioritized_ids),
+            "skipped": max(0, len(task_ids) - len(prioritized_ids)),
+            "prioritized_ids": prioritized_ids,
+        }
+
     def _task_is_cancelled(self, key: str) -> bool:
         with self._lock:
             task = self._tasks.get(key)
@@ -542,7 +595,17 @@ class ImageTaskService:
         model: str,
     ) -> None:
         self._ensure_workers()
-        self._queue.put((key, mode, payload, identity, model))
+        with self._queue_cond:
+            self._queue.append((key, mode, payload, identity, model))
+            self._queue_cond.notify()
+
+    def _pop_job(self, timeout: float = 1.0) -> tuple[str, str, dict[str, Any], dict[str, object], str] | None:
+        with self._queue_cond:
+            if not self._queue:
+                self._queue_cond.wait(timeout=timeout)
+            if not self._queue:
+                return None
+            return self._queue.popleft()
 
     def _ensure_workers(self) -> None:
         limit = max(1, int(config.image_max_concurrency))
@@ -566,13 +629,11 @@ class ImageTaskService:
                 if len(alive) > limit and threading.current_thread() is alive[-1]:
                     self._workers.remove(threading.current_thread())
                     return
-            try:
-                job = self._queue.get(timeout=1.0)
-            except queue.Empty:
+            job = self._pop_job(timeout=1.0)
+            if job is None:
                 continue
             try:
-                if job is not None:
-                    self._run_task(*job)
+                self._run_task(*job)
             except Exception as exc:
                 # 防御：worker 内部异常不应让线程退出，任务标记为失败
                 try:
@@ -584,8 +645,6 @@ class ImageTaskService:
                     )
                 except Exception:
                     pass
-            finally:
-                self._queue.task_done()
 
     def _run_task(
         self,

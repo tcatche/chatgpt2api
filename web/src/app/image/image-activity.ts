@@ -53,6 +53,78 @@ export function retryReason(turn: ImageTurn, image: StoredImage): ErrorReason | 
 
 export type ImageFilter = "all" | "loading" | "queued" | "running" | "success" | "error" | "favorite";
 
+export function isLiveTurnImage(image: StoredImage): boolean {
+  return !image.removed && !(image.status === "error" && image.error === "图片已删除");
+}
+
+export function deriveTurnStatus(turn: Pick<ImageTurn, "status" | "images">): Pick<ImageTurn, "status" | "error"> {
+  const liveImages = turn.images.filter(isLiveTurnImage);
+  const loadingCount = liveImages.filter((image) => image.status === "loading").length;
+  const failedCount = liveImages.filter((image) => image.status === "error").length;
+  const successCount = liveImages.filter((image) => image.status === "success").length;
+  if (loadingCount > 0) {
+    // 如果任何图片的 taskStatus 为 running，则状态为 generating
+    const hasRunning = liveImages.some((image) => image.status === "loading" && image.taskStatus === "running");
+    if (hasRunning) {
+      return { status: "generating", error: undefined };
+    }
+    return { status: turn.status === "queued" ? "queued" : "generating", error: undefined };
+  }
+  if (failedCount > 0) {
+    return { status: "error", error: `其中 ${failedCount} 张未成功生成` };
+  }
+  if (successCount > 0) {
+    return { status: "success", error: undefined };
+  }
+  // 所有图片都被忽略（images 为空），视为完成
+  return { status: "success", error: undefined };
+}
+
+export function deleteErrorsByImageIds(
+  turns: ImageTurn[],
+  imageIds: ReadonlySet<string>,
+): { turns: ImageTurn[]; removedImages: number; deletedTurnIds: string[] } {
+  if (imageIds.size === 0) {
+    return { turns, removedImages: 0, deletedTurnIds: [] };
+  }
+  let removedImages = 0;
+  const deletedTurnIds: string[] = [];
+  const nextTurns: ImageTurn[] = [];
+
+  for (const turn of turns) {
+    let removedInTurn = 0;
+    const keptImages = turn.images.filter((image) => {
+      if (retryReason(turn, image) && imageIds.has(image.id)) {
+        removedInTurn += 1;
+        return false;
+      }
+      return true;
+    });
+    if (removedInTurn === 0) {
+      nextTurns.push(turn);
+      continue;
+    }
+    removedImages += removedInTurn;
+    if (!keptImages.some(isLiveTurnImage)) {
+      deletedTurnIds.push(turn.id);
+      continue;
+    }
+    const derived = deriveTurnStatus({ ...turn, images: keptImages });
+    nextTurns.push({
+      ...turn,
+      ...derived,
+      count: keptImages.length,
+      images: keptImages,
+    });
+  }
+
+  return {
+    turns: removedImages > 0 ? nextTurns : turns,
+    removedImages,
+    deletedTurnIds,
+  };
+}
+
 export function loadingState(turn: ImageTurn, image: StoredImage) {
   return image.taskStatus ?? (turn.status === "queued" ? "queued" : "running");
 }

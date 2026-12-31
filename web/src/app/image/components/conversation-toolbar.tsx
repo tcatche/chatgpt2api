@@ -2,7 +2,7 @@
 
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, Download, Ellipsis, ListChecks, LoaderCircle, Replace, RotateCcw, SlidersHorizontal, Square, Star } from "lucide-react";
+import { ChevronDown, Download, Ellipsis, ListChecks, LoaderCircle, Replace, RotateCcw, SlidersHorizontal, Square, Star, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils";
 import type { ImageConversation, ImageTurn } from "@/store/image-conversations";
 
 import { RetryPromptEditor, type EditedRetry, type ReplaceSourcesByScope } from "./retry-prompt-editor";
-import { ERROR_LABELS, loadingState, retryReason, type ErrorReason } from "../image-activity";
+import { ERROR_LABELS, deleteErrorsByImageIds, loadingState, retryReason, type ErrorReason } from "../image-activity";
 
 const defaultReasons: ErrorReason[] = ["quota_exhausted", "no_available_account", "network_error"];
 
@@ -187,12 +187,12 @@ export type ConversationToolbarProps = {
   onBatchRegenerate: (conversationId: string, turnIds: string[]) => void | Promise<void>;
   onRetryEdited: (conversationId: string, items: EditedRetry[]) => Promise<boolean>;
   onBatchRegenerateErrors: (conversationId: string, imageIds?: ReadonlySet<string>) => void | Promise<void>;
+  onBatchDeleteErrors: (conversationId: string, imageIds: ReadonlySet<string>) => Promise<boolean>;
   onBatchRegenerateFavorites: (conversationId: string) => void | Promise<void>;
   stopping: boolean;
   onStopQueued: (conversationId: string) => Promise<void>;
   formatConversationTime: (value: string) => string;
   mobileTarget: HTMLDivElement | null;
-  dockTarget: HTMLDivElement | null;
 };
 
 export const ConversationToolbar = memo(function ConversationToolbar({
@@ -200,16 +200,16 @@ export const ConversationToolbar = memo(function ConversationToolbar({
   favoriteUrls = {},
   onBatchRegenerate,
   onBatchRegenerateErrors,
+  onBatchDeleteErrors,
   onRetryEdited,
   onBatchRegenerateFavorites,
   stopping,
   onStopQueued,
   formatConversationTime,
   mobileTarget,
-  dockTarget,
 }: ConversationToolbarProps) {
-  const [menuOpen, setMenuOpen] = useState<"mobile" | "desktop" | "dock" | false>(false);
-  const [retryOpen, setRetryOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState<"mobile" | "desktop" | false>(false);
+  const [failureDialogMode, setFailureDialogMode] = useState<"retry" | "delete" | null>(null);
   const [replaceSources, setReplaceSources] = useState<ReplaceSourcesByScope | null>(null);
   const [reasons, setReasons] = useState<ErrorReason[]>(defaultReasons);
   const [showDetails, setShowDetails] = useState(false);
@@ -353,10 +353,25 @@ export const ConversationToolbar = memo(function ConversationToolbar({
     setBatchSubmitting(true);
     try {
       await onBatchRegenerateErrors(conversation.id, imageIds);
-      setRetryOpen(false);
+      setFailureDialogMode(null);
       setMenuOpen(false);
       setBatchOpen(false);
       setBatchSelection([]);
+    } finally {
+      batchLockRef.current = false;
+      setBatchSubmitting(false);
+    }
+  };
+
+  const handleBatchDeleteErrors = async (imageIds: ReadonlySet<string>) => {
+    if (batchLockRef.current || errorImageCount === 0 || imageIds.size === 0) return;
+    batchLockRef.current = true;
+    setBatchSubmitting(true);
+    try {
+      if (await onBatchDeleteErrors(conversation.id, imageIds)) {
+        setFailureDialogMode(null);
+        setMenuOpen(false);
+      }
     } finally {
       batchLockRef.current = false;
       setBatchSubmitting(false);
@@ -473,8 +488,8 @@ export const ConversationToolbar = memo(function ConversationToolbar({
   const hiddenDialogTurnCount = Math.max(0, reversedIndexedTurns.length - visibleDialogTurns.length);
   const badgeDotColor = errorImageCount > 0 ? "bg-status-warning-dot" : activeImageCount > 0 ? "bg-primary" : "";
 
-  // 三个入口共用同一套任务锁和重试、替换、批量操作弹窗。
-  const renderMenu = (position: "mobile" | "desktop" | "dock") => {
+  // 桌面与移动端标题栏入口共用同一套任务锁和重试、替换、批量操作弹窗。
+  const renderMenu = (position: "mobile" | "desktop") => {
     const open = menuOpen === position;
     return (
       <Popover open={open} onOpenChange={(next) => setMenuOpen(next ? position : false)}>
@@ -499,7 +514,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
         </PopoverTrigger>
         <PopoverContent
           align={position === "desktop" ? "start" : "end"}
-          side={position === "dock" ? "top" : "bottom"}
+          side="bottom"
           className="max-h-[70vh] w-72 overflow-y-auto rounded-2xl p-1.5"
         >
           <div className="px-2.5 pb-1 pt-1 text-xs font-medium text-subtle-foreground">
@@ -554,7 +569,7 @@ export const ConversationToolbar = memo(function ConversationToolbar({
               setReasons(defaultReasons);
               setSelectedDetails(new Set());
               setShowDetails(false);
-              setRetryOpen(true);
+              setFailureDialogMode("retry");
             }}
             className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface-sunken disabled:opacity-45 disabled:hover:bg-transparent"
           >
@@ -562,6 +577,24 @@ export const ConversationToolbar = memo(function ConversationToolbar({
             <span>
               <span className="block text-xs font-medium">按失败原因重试…</span>
               <span className="mt-0.5 block text-xs text-subtle-foreground">多选失败原因，确认张数后重新提交</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            disabled={errorImageCount === 0 || batchSubmitting}
+            onClick={() => {
+              setMenuOpen(false);
+              setReasons([]);
+              setSelectedDetails(new Set());
+              setShowDetails(false);
+              setFailureDialogMode("delete");
+            }}
+            className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface-sunken disabled:opacity-45 disabled:hover:bg-transparent"
+          >
+            <Trash2 className="mt-0.5 size-3.5 text-status-danger-fg" />
+            <span>
+              <span className="block text-xs font-medium">按失败原因删除…</span>
+              <span className="mt-0.5 block text-xs text-subtle-foreground">多选失败原因，确认张数后删除失败记录</span>
             </span>
           </button>
           <button
@@ -654,7 +687,6 @@ export const ConversationToolbar = memo(function ConversationToolbar({
     <>
       {renderMenu("desktop")}
       {mobileTarget && createPortal(renderMenu("mobile"), mobileTarget)}
-      {dockTarget && createPortal(renderMenu("dock"), dockTarget)}
 
       <Dialog open={!!replaceSources} onOpenChange={(open) => {
         if (!open && !batchSubmitting) setReplaceSources(null);
@@ -671,10 +703,10 @@ export const ConversationToolbar = memo(function ConversationToolbar({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={retryOpen} onOpenChange={(open) => { if (!batchSubmitting) setRetryOpen(open); }}>
+      <Dialog open={failureDialogMode !== null} onOpenChange={(open) => { if (!open && !batchSubmitting) setFailureDialogMode(null); }}>
         <DialogContent showCloseButton={!batchSubmitting} className="w-[min(94vw,460px)] rounded-2xl p-4 sm:p-6">
           <DialogHeader>
-            <DialogTitle>按失败原因重试</DialogTitle>
+            <DialogTitle>{failureDialogMode === "delete" ? "按失败原因删除" : "按失败原因重试"}</DialogTitle>
             <div className="mt-1 flex items-center justify-between text-xs text-muted-foreground">
               已选 {selectedFailures.size} / {errorImageCount} 张
               <button type="button" className="text-foreground" onClick={() => {
@@ -749,17 +781,40 @@ export const ConversationToolbar = memo(function ConversationToolbar({
                 </label>
               );
             })}
-            {failureGroups.size === 0 ? <p className="text-sm text-muted-foreground">没有可重试的图片</p> : null}
+            {failureGroups.size === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                {failureDialogMode === "delete" ? "没有可删除的失败图片" : "没有可重试的图片"}
+              </p>
+            ) : null}
           </div>
-          <p className="text-xs leading-5 text-muted-foreground">
-            仅重新提交当前会话中勾选的失败图片，会消耗额度。
-            {failureGroups.has("timeout") ? "超时任务可能仍在生成，重新提交可能会重复出图。" : null}
-          </p>
+          {failureDialogMode === "delete" ? (() => {
+            const deletePreview = selectedFailures.size > 0
+              ? deleteErrorsByImageIds(conversation.turns, selectedFailures)
+              : null;
+            const deletedTurnCount = deletePreview?.deletedTurnIds.length ?? 0;
+            return (
+              <p className="text-xs leading-5 text-muted-foreground">
+                仅删除当前会话中勾选的失败图片记录，不影响已生成的成功图片；若某轮次删除后不再有剩余图片，将一并移除该轮次。
+                {deletedTurnCount > 0 ? `其中 ${deletedTurnCount} 个轮次将被整轮移除。` : null}
+              </p>
+            );
+          })() : (
+            <p className="text-xs leading-5 text-muted-foreground">
+              仅重新提交当前会话中勾选的失败图片，会消耗额度。
+              {failureGroups.has("timeout") ? "超时任务可能仍在生成，重新提交可能会重复出图。" : null}
+            </p>
+          )}
           <DialogFooter className="flex-row flex-wrap justify-end">
-            <Button variant="outline" disabled={batchSubmitting} onClick={() => setRetryOpen(false)}>取消</Button>
-            <Button disabled={!selectedFailures.size || batchSubmitting} onClick={() => void handleBatchRegenerateErrors(selectedFailures)}>
-              确认重试 {selectedFailures.size} 张
-            </Button>
+            <Button variant="outline" disabled={batchSubmitting} onClick={() => setFailureDialogMode(null)}>取消</Button>
+            {failureDialogMode === "delete" ? (
+              <Button variant="destructive" disabled={!selectedFailures.size || batchSubmitting} onClick={() => void handleBatchDeleteErrors(selectedFailures)}>
+                确认删除 {selectedFailures.size} 张
+              </Button>
+            ) : (
+              <Button disabled={!selectedFailures.size || batchSubmitting} onClick={() => void handleBatchRegenerateErrors(selectedFailures)}>
+                确认重试 {selectedFailures.size} 张
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

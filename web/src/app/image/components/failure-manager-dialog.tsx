@@ -27,6 +27,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
@@ -866,9 +867,22 @@ export function FailureManagerDialog({
                           </div>
                         </div>
 
-                        <p className="line-clamp-3 break-words whitespace-pre-wrap text-xs leading-5 text-foreground">
-                          {item.prompt}
-                        </p>
+                        <HoverCard openDelay={220} closeDelay={120}>
+                          <HoverCardTrigger asChild>
+                            <p className="line-clamp-3 break-words whitespace-pre-wrap text-xs leading-5 text-foreground">
+                              {item.prompt}
+                            </p>
+                          </HoverCardTrigger>
+                          <HoverCardContent
+                            align="start"
+                            side="bottom"
+                            sideOffset={6}
+                            collisionPadding={16}
+                            className="max-h-[min(55dvh,420px)] w-fit max-w-[min(88vw,560px)] overflow-y-auto overscroll-contain p-3.5 text-xs leading-5 text-foreground [scrollbar-width:thin]"
+                          >
+                            <p className="break-words whitespace-pre-wrap select-text">{item.prompt}</p>
+                          </HoverCardContent>
+                        </HoverCard>
 
                         <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs text-muted-foreground">
                           <span>最近：{formatTime(item.latest_at)}</span>

@@ -10,6 +10,7 @@ export type StoredReferenceImage = {
   type: string;
   dataUrl?: string;
   url?: string;
+  thumbnailUrl?: string;
 };
 
 export type StoredImage = {
@@ -25,6 +26,7 @@ export type StoredImage = {
   progress?: string;
   b64_json?: string;
   url?: string;
+  thumbnailUrl?: string;
   revised_prompt?: string;
   error?: string;
   startTime?: number;
@@ -125,6 +127,7 @@ function normalizeStoredImage(image: StoredImage): StoredImage {
     taskId: typeof image.taskId === "string" && image.taskId ? image.taskId : undefined,
     taskStatus: image.taskStatus === "queued" || image.taskStatus === "running" ? image.taskStatus : undefined,
     url: typeof image.url === "string" && image.url ? image.url : undefined,
+    thumbnailUrl: typeof image.thumbnailUrl === "string" && image.thumbnailUrl ? image.thumbnailUrl : undefined,
     revised_prompt: typeof image.revised_prompt === "string" ? image.revised_prompt : undefined,
     startTime: typeof image.startTime === "number" ? image.startTime : undefined,
     elapsedSecs: typeof image.elapsedSecs === "number" ? image.elapsedSecs : undefined,
@@ -155,6 +158,7 @@ function normalizeReferenceImage(image: StoredReferenceImage): StoredReferenceIm
     type: image.type || "image/png",
     dataUrl: typeof image.dataUrl === "string" && image.dataUrl ? image.dataUrl : undefined,
     url: typeof image.url === "string" && image.url ? image.url : undefined,
+    thumbnailUrl: typeof image.thumbnailUrl === "string" && image.thumbnailUrl ? image.thumbnailUrl : undefined,
   };
 }
 

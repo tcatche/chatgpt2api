@@ -346,7 +346,7 @@ export type ImageTask = {
   created_at: string;
   updated_at: string;
   conversation_id?: string;
-  data?: Array<{ b64_json?: string; url?: string; revised_prompt?: string }>;
+  data?: Array<{ b64_json?: string; url?: string; thumbnail_url?: string; revised_prompt?: string }>;
   error?: string;
   error_code?: string;
   progress?: string;

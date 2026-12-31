@@ -21,7 +21,7 @@ from services.image_storage_service import image_storage_service
 from services.image_task_service import ImageTaskService, image_task_service
 
 MAX_PROMPTS = 500
-MAX_REFERENCES = 30
+MAX_REFERENCES = 50
 MAX_IMAGES = 3000
 MAX_COUNT = 10
 Record = dict[str, Any]

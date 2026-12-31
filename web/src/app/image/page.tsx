@@ -6,7 +6,15 @@ import { ArrowDown, PanelLeftClose, PanelLeftOpen, LoaderCircle } from "lucide-r
 import { toast } from "sonner";
 
 import { ConversationActivity } from "@/app/image/components/conversation-activity";
-import { filterTurns, loadingState, retryReason, type ImageFilter } from "@/app/image/image-activity";
+import {
+  deleteErrorsByImageIds,
+  deriveTurnStatus,
+  filterTurns,
+  isLiveTurnImage,
+  loadingState,
+  retryReason,
+  type ImageFilter,
+} from "@/app/image/image-activity";
 import { useBottomRegionMode, useWorkspaceHeaderSlot } from "@/components/shell/bottom-region";
 import { ImageComposer, splitBatchPrompts, resolveSizePreset } from "@/app/image/components/image-composer";
 import type { EditedRetry } from "@/app/image/components/retry-prompt-editor";
@@ -32,9 +40,11 @@ import {
   cancelImageTasks,
   deleteManagedImages,
   fetchImageModelCatalog,
+  fetchImageTags,
   fetchImageTasks,
   lookupImageTags,
   setImageFavorite,
+  setImageTags,
   submitImageTaskBatch,
   uploadImageInput,
   type ImageBatchTaskItem,
@@ -267,14 +277,16 @@ async function uploadReferenceImages(images: StoredReferenceImage[]): Promise<St
     }
     let stored: StoredReferenceImage;
     if (image.url) {
-      stored = { name: image.name, type: image.type, url: image.url };
+      stored = { name: image.name, type: image.type, url: image.url, thumbnailUrl: image.thumbnailUrl };
     } else {
       const file = dataUrlToFile(image.dataUrl!, image.name || "reference.png", image.type);
       const uploaded = await uploadImageInput(file);
+      const encodedRel = uploaded.rel ? uploaded.rel.split("/").map(encodeURIComponent).join("/") : "";
       stored = {
         name: image.name || uploaded.name,
         type: image.type || uploaded.type,
         url: uploaded.url,
+        thumbnailUrl: encodedRel ? `/image-thumbnails/${encodedRel}` : undefined,
       };
     }
     cache.set(key, stored);
@@ -332,7 +344,7 @@ async function buildReferenceImageFromStoredImage(image: StoredImage, fileName: 
   const publicBase = useSettingsStore.getState().config?.image_storage?.public_base_url?.replace(/\/+$/, "");
   if (image.url && (_storageRelFromResultUrl(image.url) || (publicBase && image.url.startsWith(publicBase + "/")))) {
     // 站内图保留原路径，使来源追溯及删除保护都能识别这次引用。
-    return { name: fileName, type: "image/png", url: image.url };
+    return { name: fileName, type: "image/png", url: image.url, thumbnailUrl: image.thumbnailUrl };
   }
   const direct = buildReferenceImageFromResult(image, fileName);
   if (direct) return direct;
@@ -363,6 +375,7 @@ function taskDataToStoredImage(image: StoredImage, task: ImageTask): StoredImage
       progress: undefined,
       b64_json: first.b64_json,
       url: first.url,
+      thumbnailUrl: first.thumbnail_url ?? image.thumbnailUrl,
       revised_prompt: first.revised_prompt,
       error: undefined,
       errorCode: undefined,
@@ -435,28 +448,6 @@ function pickFallbackConversationId(conversations: ImageConversationSummary[]) {
     (conversation) => conversation.stats.queued + conversation.stats.running > 0,
   );
   return activeConversation?.id ?? conversations[0]?.id ?? null;
-}
-
-function deriveTurnStatus(turn: ImageTurn): Pick<ImageTurn, "status" | "error"> {
-  const loadingCount = turn.images.filter((image) => image.status === "loading").length;
-  const failedCount = turn.images.filter((image) => image.status === "error").length;
-  const successCount = turn.images.filter((image) => image.status === "success").length;
-  if (loadingCount > 0) {
-    // 如果任何图片的 taskStatus 为 running，则状态为 generating
-    const hasRunning = turn.images.some((image) => image.taskStatus === "running");
-    if (hasRunning) {
-      return { status: "generating", error: undefined };
-    }
-    return { status: turn.status === "queued" ? "queued" : "generating", error: undefined };
-  }
-  if (failedCount > 0) {
-    return { status: "error", error: `其中 ${failedCount} 张未成功生成` };
-  }
-  if (successCount > 0) {
-    return { status: "success", error: undefined };
-  }
-  // 所有图片都被忽略（images 为空），视为完成
-  return { status: "success", error: undefined };
 }
 
 function finalizeIdleQueuedTurn(turn: ImageTurn): ImageTurn {
@@ -663,8 +654,15 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
   const parsedCount = useMemo(() => Number(clampImageCount(imageCount)), [imageCount]);
   const selectedConversation = activeConversation;
 
-  // 收藏状态：图片 url -> 是否已收藏。进入会话时批量拉一次，之后本地维护
+  // 收藏与标签状态：图片 url -> 是否已收藏 / 标签列表 / 存储相对路径
   const [favoriteUrls, setFavoriteUrls] = useState<Record<string, boolean>>({});
+  const [imageTagsByUrl, setImageTagsByUrl] = useState<Record<string, string[]>>({});
+  const [imageRelByUrl, setImageRelByUrl] = useState<Record<string, string>>({});
+  const [allImageTags, setAllImageTags] = useState<string[]>([]);
+  const imageTagsByUrlRef = useRef<Record<string, string[]>>({});
+  const imageRelByUrlRef = useRef<Record<string, string>>({});
+  imageTagsByUrlRef.current = imageTagsByUrl;
+  imageRelByUrlRef.current = imageRelByUrl;
   const [filter, setFilter] = useState<ImageFilter>("all");
   useBottomRegionMode(drawingDialog || lightboxOpen ? "immersive" : editing ? "editing" : null);
   const focusComposer = useCallback(() => {
@@ -731,11 +729,15 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
 
   useEffect(() => {
     const conversation = activeConversation;
-    if (!conversation) {
+    if (!conversation || !isAdmin) {
       setFavoriteUrls({});
+      setImageTagsByUrl({});
+      setImageRelByUrl({});
       return;
     }
     setFavoriteUrls({});
+    setImageTagsByUrl({});
+    setImageRelByUrl({});
     const urls = Array.from(
       new Set(
         conversation.turns.flatMap((turn) =>
@@ -750,11 +752,17 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
         if (cancelled) {
           return;
         }
-        const next: Record<string, boolean> = {};
+        const nextFavorites: Record<string, boolean> = {};
+        const nextTags: Record<string, string[]> = {};
+        const nextRels: Record<string, string> = {};
         for (const item of data.items) {
-          next[item.url] = item.tags.includes(FAVORITE_TAG);
+          nextFavorites[item.url] = item.tags.includes(FAVORITE_TAG);
+          nextTags[item.url] = item.tags;
+          nextRels[item.url] = item.rel;
         }
-        setFavoriteUrls((current) => ({ ...next, ...current }));
+        setFavoriteUrls((current) => ({ ...nextFavorites, ...current }));
+        setImageTagsByUrl((current) => ({ ...nextTags, ...current }));
+        setImageRelByUrl((current) => ({ ...nextRels, ...current }));
       })
       .catch(() => {
         // 标签读取失败不影响出图，星标保持未收藏状态
@@ -762,22 +770,125 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
     return () => {
       cancelled = true;
     };
-  }, [activeConversation?.id]);
+  }, [activeConversation?.id, isAdmin]);
+
+  const getLightboxImageTagKey = useCallback(
+    (index: number): string | null => {
+      const item = lightboxImages[index];
+      if (!item) return null;
+      const candidate = item.favoriteKey || item.src;
+      if (!candidate || candidate.startsWith("data:") || candidate.startsWith("blob:")) {
+        return null;
+      }
+      return candidate;
+    },
+    [lightboxImages],
+  );
+
+  const refreshAllImageTags = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const data = await fetchImageTags();
+      setAllImageTags(data.tags);
+    } catch {
+      // 忽略刷新失败，保留已有列表
+    }
+  }, [isAdmin]);
+
+  // 打开大图或切换图片时，若该图尚未查询标签（如刚生成的新图或参考图），按需补查
+  useEffect(() => {
+    if (!lightboxOpen || !isAdmin) return;
+    const url = getLightboxImageTagKey(lightboxIndex);
+    if (!url || imageRelByUrlRef.current[url]) return;
+    let cancelled = false;
+    void lookupImageTags([url])
+      .then((data) => {
+        if (cancelled) return;
+        const found = data.items.find((item) => item.url === url);
+        if (!found) return;
+        setImageRelByUrl((prev) => ({ ...prev, [url]: found.rel }));
+        setImageTagsByUrl((prev) => (url in prev ? prev : { ...prev, [url]: found.tags }));
+        setFavoriteUrls((prev) => (url in prev ? prev : { ...prev, [url]: found.tags.includes(FAVORITE_TAG) }));
+      })
+      .catch(() => {
+        // 忽略单张补查失败
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lightboxOpen, lightboxIndex, isAdmin, getLightboxImageTagKey]);
 
   const handleToggleFavorite = useCallback(
     async (url: string) => {
       const current = favoriteUrls[url] ?? false;
       const next = !current;
+      const previousTags = imageTagsByUrlRef.current[url];
+      const optimisticTags = previousTags
+        ? next
+          ? Array.from(new Set([...previousTags, FAVORITE_TAG]))
+          : previousTags.filter((tag) => tag !== FAVORITE_TAG)
+        : undefined;
       setFavoriteUrls((prev) => ({ ...prev, [url]: next }));
+      if (optimisticTags) {
+        setImageTagsByUrl((prev) => ({ ...prev, [url]: optimisticTags }));
+      }
       try {
         const result = await setImageFavorite(url, next);
         setFavoriteUrls((prev) => ({ ...prev, [url]: result.favorite }));
+        setImageTagsByUrl((prev) => ({ ...prev, [url]: result.tags }));
+        if (result.rel) {
+          setImageRelByUrl((prev) => ({ ...prev, [url]: result.rel }));
+        }
       } catch (error) {
         setFavoriteUrls((prev) => ({ ...prev, [url]: current }));
+        if (previousTags) {
+          setImageTagsByUrl((prev) => ({ ...prev, [url]: previousTags }));
+        }
         toast.error(error instanceof Error ? error.message : "收藏失败");
       }
     },
     [favoriteUrls],
+  );
+
+  const handleSetLightboxTags = useCallback(
+    async (index: number, nextTags: string[]) => {
+      if (!isAdmin) return;
+      const url = getLightboxImageTagKey(index);
+      if (!url) return;
+      let rel = imageRelByUrlRef.current[url];
+      if (!rel) {
+        try {
+          const looked = await lookupImageTags([url]);
+          const found = looked.items.find((item) => item.url === url);
+          rel = found?.rel ?? "";
+          if (rel) {
+            setImageRelByUrl((prev) => ({ ...prev, [url]: rel }));
+          }
+        } catch {
+          rel = "";
+        }
+      }
+      if (!rel) {
+        toast.error("未找到该图片的存储路径，暂时无法设置标签");
+        return;
+      }
+      const previousTags = imageTagsByUrlRef.current[url] ?? [];
+      const previousFavorite = favoriteUrls[url] ?? previousTags.includes(FAVORITE_TAG);
+      setImageTagsByUrl((prev) => ({ ...prev, [url]: nextTags }));
+      setFavoriteUrls((prev) => ({ ...prev, [url]: nextTags.includes(FAVORITE_TAG) }));
+      try {
+        const result = await setImageTags(rel, nextTags);
+        setImageTagsByUrl((prev) => ({ ...prev, [url]: result.tags }));
+        setFavoriteUrls((prev) => ({ ...prev, [url]: result.tags.includes(FAVORITE_TAG) }));
+        setAllImageTags((prev) => Array.from(new Set([...prev, ...result.tags])));
+        void refreshAllImageTags();
+      } catch (error) {
+        setImageTagsByUrl((prev) => ({ ...prev, [url]: previousTags }));
+        setFavoriteUrls((prev) => ({ ...prev, [url]: previousFavorite }));
+        toast.error(error instanceof Error ? error.message : "设置标签失败");
+      }
+    },
+    [favoriteUrls, getLightboxImageTagKey, isAdmin, refreshAllImageTags],
   );
   const activeTaskCount = useMemo(
     () =>
@@ -2642,6 +2753,73 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
     [persistConversation, runConversationQueue],
   );
 
+  // 按失败原因批量删除失败图：保留成功图和进行中任务，整轮无剩余有效图时一并移除该轮次
+  const handleBatchDeleteErrors = useCallback(
+    async (conversationId: string, imageIds: ReadonlySet<string>): Promise<boolean> => {
+      const lockKey = `batch-errors:${conversationId}`;
+      if (imageIds.size === 0 || actionLocksRef.current.has(lockKey)) {
+        return false;
+      }
+      actionLocksRef.current.add(lockKey);
+      try {
+        const conversation = hydratedConversationsRef.current.get(conversationId) ?? null;
+        if (!conversation) {
+          return false;
+        }
+        let latestConversation = conversation;
+        let deletion = deleteErrorsByImageIds(latestConversation.turns, imageIds);
+        if (deletion.removedImages === 0) {
+          toast.message("没有可删除的失败图片");
+          return true;
+        }
+        if (deletion.deletedTurnIds.length > 0) {
+          let server: ImageConversation | null = null;
+          try {
+            server = await getImageConversation(conversationId);
+          } catch {
+            server = null;
+          }
+          if (!server) {
+            toast.error("无法核对当前会话，未删除任何记录，请稍后重试");
+            return false;
+          }
+          latestConversation = hydratedConversationsRef.current.get(conversationId) ?? latestConversation;
+          deletion = deleteErrorsByImageIds(latestConversation.turns, imageIds);
+          if (deletion.removedImages === 0) {
+            toast.message("没有可删除的失败图片");
+            return true;
+          }
+          const serverTurnsById = new Map(server.turns.map((turn) => [turn.id, turn]));
+          const hasUnexpectedLiveImages = deletion.deletedTurnIds.some((turnId) => {
+            const serverTurn = serverTurnsById.get(turnId);
+            if (!serverTurn || serverTurn.resultsDeleted) return false;
+            return serverTurn.images.some(
+              (image) => isLiveTurnImage(image) && !(retryReason(serverTurn, image) && imageIds.has(image.id)),
+            );
+          });
+          if (hasUnexpectedLiveImages) {
+            await refreshAffectedConversations([conversationId]);
+            toast.error("部分失败图片状态已变化，已同步最新会话，请重新确认");
+            return true;
+          }
+        }
+        const now = new Date().toISOString();
+        if (!await persistConversation({ ...latestConversation, updatedAt: now, turns: deletion.turns })) {
+          return false;
+        }
+        toast.success(
+          deletion.deletedTurnIds.length > 0
+            ? `已删除 ${deletion.removedImages} 张失败图片（同步移除 ${deletion.deletedTurnIds.length} 个纯失败轮次）`
+            : `已删除 ${deletion.removedImages} 张失败图片`,
+        );
+        return true;
+      } finally {
+        actionLocksRef.current.delete(lockKey);
+      }
+    },
+    [persistConversation, refreshAffectedConversations],
+  );
+
   const handleStopQueued = useCallback(
     async (conversationId: string) => {
       const lockKey = "cancel:" + conversationId;
@@ -3056,7 +3234,6 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
 
   const title = selectedConversation?.title || conversations.find((item) => item.id === selectedConversationId)?.title || "新对话";
   const [mobileTools, setMobileTools] = useState<HTMLDivElement | null>(null);
-  const [dockTools, setDockTools] = useState<HTMLDivElement | null>(null);
   const header = useWorkspaceHeaderSlot(
     <>
       <button className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full text-sm font-semibold" title={title}
@@ -3170,11 +3347,11 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
               <ConversationToolbar
                 key={selectedConversation?.id}
                 mobileTarget={mobileTools}
-                dockTarget={dockTools}
                 conversation={selectedConversation}
                 favoriteUrls={favoriteUrls}
                 onBatchRegenerate={handleBatchRegenerate}
                 onBatchRegenerateErrors={handleBatchRegenerateErrors}
+                onBatchDeleteErrors={handleBatchDeleteErrors}
                 onRetryEdited={handleRetryEdited}
                 onBatchRegenerateFavorites={handleBatchRegenerateFavorites}
                 stopping={stoppingQueues.has(selectedConversation?.id ?? "")}
@@ -3281,7 +3458,6 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
             onReferenceImageChange={handleReferenceImageChange}
             onRemoveReferenceImage={handleRemoveReferenceImage}
             onOpenSketch={() => setDrawingDialog({ mode: "sketch" })}
-            conversationToolbar={<div ref={setDockTools} className="shrink-0 empty:hidden" />}
           />
         </div>
       </section>
@@ -3309,6 +3485,18 @@ function ImagePageContent({ isAdmin, owner }: { isAdmin: boolean; owner: string 
               }
             : undefined
         }
+        getTags={
+          isAdmin
+            ? (index) => {
+                const url = getLightboxImageTagKey(index);
+                return url ? (imageTagsByUrl[url] ?? []) : [];
+              }
+            : undefined
+        }
+        availableTags={isAdmin ? allImageTags : undefined}
+        canEditTags={isAdmin ? (index) => Boolean(getLightboxImageTagKey(index)) : undefined}
+        onSetTags={isAdmin ? handleSetLightboxTags : undefined}
+        onTagPopoverOpen={isAdmin ? () => void refreshAllImageTags() : undefined}
         onRequestDelete={
           lightboxGroup?.kind === "results" && selectedConversation
             ? (index) => {

@@ -8,6 +8,7 @@ import { ArrowUp, Brush, ChevronDown, ImagePlus, Info, Plus, RectangleHorizontal
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type RefObject } from "react";
 
 import { ImageLightbox } from "@/components/image-lightbox";
+import { getImageThumbnailUrl } from "@/components/image-thumbnail";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
@@ -50,8 +51,6 @@ type ImageComposerProps = {
   onReferenceImageChange: (files: File[]) => void | Promise<void>;
   onRemoveReferenceImage: (index: number) => void;
   onOpenSketch: () => void;
-  /** 会话级操作：导出 / 批量重新生成 */
-  conversationToolbar?: React.ReactNode;
 };
 
 const imageFileNamePattern = /\.(avif|bmp|gif|heic|heif|ico|jpe?g|png|svg|tiff?|webp)$/i;
@@ -138,7 +137,6 @@ export function ImageComposer({
   onReferenceImageChange,
   onRemoveReferenceImage,
   onOpenSketch,
-  conversationToolbar,
 }: ImageComposerProps) {
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState(0);
@@ -335,13 +333,29 @@ export function ImageComposer({
     void onSubmit();
   };
 
+  const firstAttachment = referenceImages[0] ?? maskImages[0];
+  const firstAttachmentRaw = firstAttachment?.url || firstAttachment?.dataUrl || "";
+  const firstAttachmentThumb = firstAttachment
+    ? getImageThumbnailUrl(firstAttachmentRaw, firstAttachment.thumbnailUrl)
+    : "";
   return (
     <div className="relative flex shrink-0 justify-center sm:px-4 sm:pb-4">
       {!showMobileExpanded && (
         <div className="apple-nav flex h-[calc(58px+env(safe-area-inset-bottom))] w-full min-w-0 items-center gap-2 border-t border-b-0 border-border px-3 pb-[env(safe-area-inset-bottom)] whitespace-nowrap sm:hidden">
           {isAdmin && <WorkspaceMenu creation />}
           <button onClick={onExpand} className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-full bg-surface-sunken/80 px-4 text-left text-sm transition-colors hover:bg-surface-sunken">
-            {attachmentCount ? <img alt="草稿参考图" src={lightboxImages[0].src} className="size-7 shrink-0 rounded-lg object-cover" /> : <Plus className="size-4 shrink-0" />}
+            {attachmentCount ? (
+              <img
+                alt="草稿参考图"
+                src={firstAttachmentThumb}
+                onError={(event) => {
+                  if (firstAttachmentRaw && event.currentTarget.getAttribute("src") !== firstAttachmentRaw) {
+                    event.currentTarget.src = firstAttachmentRaw;
+                  }
+                }}
+                className="size-7 shrink-0 rounded-lg object-cover"
+              />
+            ) : <Plus className="size-4 shrink-0" />}
             <span className={cn("truncate", !prompt && "text-muted-foreground")}>
               {prompts.length > 1 ? `已输 ${prompts.length} 条` : prompt || (attachmentCount ? `已附 ${attachmentCount} 张图` : "描述画面")}
             </span>
@@ -370,7 +384,10 @@ export function ImageComposer({
 
         {referenceImages.length > 0 ? (
           <div className="hide-scrollbar flex gap-2 overflow-x-auto px-1 pt-1.5 pb-2">
-            {referenceImages.map((image, index) => (
+            {referenceImages.map((image, index) => {
+              const rawSrc = image.url || image.dataUrl || "";
+              const thumbSrc = getImageThumbnailUrl(rawSrc, image.thumbnailUrl);
+              return (
               <div key={`${image.name}-${index}`} className="relative size-14 shrink-0 sm:size-16">
                 <button
                   type="button"
@@ -382,8 +399,13 @@ export function ImageComposer({
                   aria-label={`预览参考图 ${image.name || index + 1}`}
                 >
                   <img
-                    src={image.url || image.dataUrl || ""}
+                    src={thumbSrc}
                     alt={image.name || `参考图 ${index + 1}`}
+                    onError={(event) => {
+                      if (rawSrc && event.currentTarget.getAttribute("src") !== rawSrc) {
+                        event.currentTarget.src = rawSrc;
+                      }
+                    }}
                     className="h-full w-full object-cover"
                   />
                 </button>
@@ -399,7 +421,8 @@ export function ImageComposer({
                   <X className="size-3" />
                 </button>
               </div>
-            ))}
+              );
+            })}
             {maskImages.map((mask, index) => (
               <button
                 key={`mask-${mask.name}-${index}`}
@@ -687,7 +710,6 @@ export function ImageComposer({
                     <span className="hidden sm:inline">批量编辑</span>
                     {prompts.length > 1 && `· ${prompts.length}`}
                   </button>
-                  {conversationToolbar}
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5">

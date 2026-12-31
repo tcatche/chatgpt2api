@@ -366,6 +366,7 @@ const ImageTurnCard = memo(function ImageTurnCard({
                         >
                           <ReferenceThumb
                             src={image.url || image.dataUrl || ""}
+                            thumbnailSrc={image.thumbnailUrl}
                             alt={image.name || `参考图 ${index + 1}`}
                           />
                         </button>
@@ -430,6 +431,7 @@ const ImageTurnCard = memo(function ImageTurnCard({
                     >
                       <LazyImage
                         src={imageSrc}
+                        thumbnailSrc={image.thumbnailUrl}
                         alt={`生成结果 ${index + 1}`}
                         aspectRatio={aspectRatio}
                         className="block w-full cursor-zoom-in overflow-hidden"
@@ -812,8 +814,12 @@ function formatImageDimensions(width: number, height: number) {
   return `${width} x ${height}`;
 }
 
-const ReferenceThumb = memo(function ReferenceThumb({ src, alt }: { src: string; alt: string }) {
-  const thumbSrc = useMemo(() => getImageThumbnailUrl(src), [src]);
+const ReferenceThumb = memo(function ReferenceThumb({ src, thumbnailSrc, alt }: {
+  src: string;
+  thumbnailSrc?: string;
+  alt: string;
+}) {
+  const thumbSrc = useMemo(() => getImageThumbnailUrl(src, thumbnailSrc), [src, thumbnailSrc]);
   const [displaySrc, setDisplaySrc] = useState(thumbSrc);
 
   useEffect(() => {
@@ -834,15 +840,16 @@ const ReferenceThumb = memo(function ReferenceThumb({ src, alt }: { src: string;
   );
 });
 
-const LazyImage = memo(function LazyImage({ src, alt, aspectRatio, className, onLoad, onOpen }: {
+const LazyImage = memo(function LazyImage({ src, thumbnailSrc, alt, aspectRatio, className, onLoad, onOpen }: {
   src: string;
+  thumbnailSrc?: string;
   alt: string;
   aspectRatio: string;
   className: string;
   onLoad?: (event: React.SyntheticEvent<HTMLImageElement>) => void;
   onOpen?: () => void;
 }) {
-  const thumbSrc = useMemo(() => getImageThumbnailUrl(src), [src]);
+  const thumbSrc = useMemo(() => getImageThumbnailUrl(src, thumbnailSrc), [src, thumbnailSrc]);
   const [displaySrc, setDisplaySrc] = useState(thumbSrc);
   const [isVisible, setIsVisible] = useState(false);
   const [isLoaded, setIsLoaded] = useState(false);

@@ -1,10 +1,14 @@
 "use client";
 
 import { useBottomRegionMode } from "@/components/shell/bottom-region";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, ImageOff, Route, Star, Trash2, X } from "lucide-react";
+import * as PopoverPrimitive from "@radix-ui/react-popover";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, ImageOff, Plus, Route, Star, Tag, Trash2, X } from "lucide-react";
+import { toast } from "sonner";
 
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { useCachedImageSource } from "@/hooks/use-cached-image-source";
 import { resolveCachedImage } from "@/lib/image-cache";
 import { cn } from "@/lib/utils";
@@ -39,6 +43,16 @@ type ImageLightboxProps = {
   isFavorite?: (index: number) => boolean;
   onViewSource?: (index: number) => void;
   onToggleFavorite?: (index: number) => void;
+  /** 当前这张图已添加的标签；配合 onSetTags 传入时显示标签按钮 */
+  getTags?: (index: number) => string[];
+  /** 全局可选标签列表 */
+  availableTags?: string[];
+  /** 当前这张图是否支持编辑标签 */
+  canEditTags?: (index: number) => boolean;
+  /** 更新当前这张图的标签（新增或删除） */
+  onSetTags?: (index: number, nextTags: string[]) => void | Promise<void>;
+  /** 打开标签浮层时的回调（用于按需刷新全局标签） */
+  onTagPopoverOpen?: (index: number) => void;
   /** 请求删除当前这张图；不传则不显示删除按钮 */
   onRequestDelete?: (index: number) => void;
 };
@@ -123,6 +137,11 @@ export function ImageLightbox({
   isFavorite,
   onToggleFavorite,
   onViewSource,
+  getTags,
+  availableTags = [],
+  canEditTags,
+  onSetTags,
+  onTagPopoverOpen,
   onRequestDelete,
 }: ImageLightboxProps) {
   const current = images[currentIndex];
@@ -131,6 +150,9 @@ export function ImageLightbox({
   const lastTapRef = useRef(0);
   const pendingTransformRef = useRef<ImageTransform | null>(null);
   const rafRef = useRef<number | null>(null);
+  const [dialogContainer, setDialogContainer] = useState<HTMLDivElement | null>(null);
+  const [tagPopoverOpen, setTagPopoverOpen] = useState(false);
+  const [tagInput, setTagInput] = useState("");
   const [transform, setTransform] = useState<ImageTransform>({ scale: 1, x: 0, y: 0 });
   const [isGesturing, setIsGesturing] = useState(false);
   const currentImageSrc = useCachedImageSource(current?.src || "", open && Boolean(current));
@@ -141,6 +163,22 @@ export function ImageLightbox({
     setImageBroken(false);
   }, [currentImageSrc]);
   const favorited = Boolean(isFavorite?.(currentIndex));
+  const currentTags = useMemo(
+    () => (getTags ? getTags(currentIndex) : []),
+    [getTags, currentIndex],
+  );
+  const showTagButton = Boolean(onSetTags && (canEditTags ? canEditTags(currentIndex) : true));
+  const mergedTagOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const tag of [...availableTags, ...currentTags]) {
+      const normalized = tag.trim();
+      if (!normalized || seen.has(normalized)) continue;
+      seen.add(normalized);
+      list.push(normalized);
+    }
+    return list;
+  }, [availableTags, currentTags]);
   const hasPrev = currentIndex > 0;
   const hasNext = currentIndex < images.length - 1;
 
@@ -202,6 +240,8 @@ export function ImageLightbox({
 
   useEffect(() => {
     resetTransform();
+    setTagPopoverOpen(false);
+    setTagInput("");
   }, [current?.id, open, resetTransform]);
 
   useEffect(() => {
@@ -214,9 +254,13 @@ export function ImageLightbox({
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || tagPopoverOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
+        return;
+      }
       if (e.key === "ArrowLeft") {
         e.preventDefault();
         goPrev();
@@ -234,7 +278,36 @@ export function ImageLightbox({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, goPrev, goNext, goPreviousGroup, goNextGroup]);
+  }, [open, tagPopoverOpen, goPrev, goNext, goPreviousGroup, goNextGroup]);
+
+  const handleToggleTagOption = useCallback(
+    (tag: string) => {
+      if (!onSetTags) return;
+      const exists = currentTags.includes(tag);
+      const nextTags = exists
+        ? currentTags.filter((item) => item !== tag)
+        : [...currentTags, tag];
+      void onSetTags(currentIndex, nextTags);
+    },
+    [currentIndex, currentTags, onSetTags],
+  );
+
+  const handleAddCustomTag = useCallback(() => {
+    if (!onSetTags) return;
+    const tag = tagInput.trim();
+    if (!tag) return;
+    if (tag === "参考图" || tag === "生成图") {
+      toast.message("这是系统自动识别的图片分类");
+      return;
+    }
+    if (currentTags.includes(tag)) {
+      toast.message("该标签已添加");
+      setTagInput("");
+      return;
+    }
+    void onSetTags(currentIndex, [...currentTags, tag]);
+    setTagInput("");
+  }, [currentIndex, currentTags, onSetTags, tagInput]);
 
   const handleDownload = useCallback(async () => {
     if (!current) return;
@@ -409,6 +482,7 @@ export function ImageLightbox({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-[#000000] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0" />
         <DialogPrimitive.Content
+          ref={setDialogContainer}
           className="fixed inset-0 z-50 flex items-center justify-center outline-none"
           onPointerDownOutside={(e) => e.preventDefault()}
         >
@@ -560,6 +634,110 @@ export function ImageLightbox({
               >
                 <Star className={cn("size-5", favorited && "fill-current")} />
               </button>
+            ) : null}
+            {showTagButton ? (
+              <PopoverPrimitive.Root
+                open={tagPopoverOpen}
+                onOpenChange={(nextOpen) => {
+                  setTagPopoverOpen(nextOpen);
+                  if (nextOpen) {
+                    setTagInput("");
+                    onTagPopoverOpen?.(currentIndex);
+                  }
+                }}
+              >
+                <PopoverPrimitive.Trigger asChild>
+                  <button
+                    type="button"
+                    className={cn(
+                      photoAction,
+                      "relative",
+                      (currentTags.length > 0 || tagPopoverOpen) && "bg-white/15",
+                    )}
+                    aria-label={currentTags.length > 0 ? `添加标签（已选 ${currentTags.length} 个）` : "添加标签"}
+                    title={currentTags.length > 0 ? `标签（已选 ${currentTags.length} 个）` : "添加标签"}
+                  >
+                    <Tag className="size-5" />
+                    {currentTags.length > 0 ? (
+                      <span className="pointer-events-none absolute top-1 right-1 inline-flex min-w-4 items-center justify-center rounded-full bg-white px-1 text-[10px] leading-4 font-semibold text-neutral-900 tabular-nums">
+                        {currentTags.length > 9 ? "9+" : currentTags.length}
+                      </span>
+                    ) : null}
+                  </button>
+                </PopoverPrimitive.Trigger>
+                <PopoverPrimitive.Portal container={dialogContainer ?? undefined}>
+                  <PopoverPrimitive.Content
+                    side="top"
+                    align="center"
+                    sideOffset={12}
+                    collisionPadding={12}
+                    onClick={(e) => e.stopPropagation()}
+                    className="z-[60] w-[min(90vw,300px)] rounded-2xl border border-border bg-surface-elevated p-3 text-foreground shadow-float outline-none"
+                  >
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-foreground">添加标签</span>
+                        <span className="text-[11px] text-muted-foreground">
+                          {currentTags.length > 0 ? `已选 ${currentTags.length} 个 · 再点移除` : "点击标签快速添加"}
+                        </span>
+                      </div>
+                      {mergedTagOptions.length > 0 ? (
+                        <div className="flex max-h-44 flex-wrap gap-1.5 overflow-y-auto border-b border-border pb-2.5 [scrollbar-width:thin]">
+                          {mergedTagOptions.map((tag) => {
+                            const active = currentTags.includes(tag);
+                            return (
+                              <button
+                                key={tag}
+                                type="button"
+                                aria-pressed={active}
+                                title={active ? `点击移除标签：${tag}` : `点击添加标签：${tag}`}
+                                onClick={() => handleToggleTagOption(tag)}
+                                className={cn(
+                                  "inline-flex max-w-full cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
+                                  active
+                                    ? "border-primary bg-primary text-primary-foreground hover:opacity-90"
+                                    : "border-border bg-surface text-foreground hover:bg-surface-sunken",
+                                )}
+                              >
+                                {active ? <Check className="size-3 shrink-0" /> : null}
+                                <span className="min-w-0 truncate">{tag}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <p className="border-b border-border pb-2.5 text-xs text-muted-foreground">
+                          暂无已有标签，可在下方输入创建
+                        </p>
+                      )}
+                      <div className="flex gap-1.5">
+                        <Input
+                          value={tagInput}
+                          onChange={(e) => setTagInput(e.target.value)}
+                          placeholder="输入新标签名"
+                          className="h-8 rounded-full text-base md:text-xs"
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                              e.preventDefault();
+                              handleAddCustomTag();
+                            }
+                          }}
+                        />
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="outline"
+                          aria-label="确认添加标签"
+                          className="size-8 shrink-0 rounded-full"
+                          onClick={handleAddCustomTag}
+                        >
+                          <Plus className="size-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  </PopoverPrimitive.Content>
+                </PopoverPrimitive.Portal>
+              </PopoverPrimitive.Root>
             ) : null}
             <button
               type="button"

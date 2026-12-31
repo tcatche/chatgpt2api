@@ -40,3 +40,8 @@ def image_url(rel: str, base_url: str = "") -> str:
     public = config.get_image_storage_settings().get("public_base_url")
     prefix = str(public).rstrip("/") if public else (base_url or config.base_url).rstrip("/") + "/images"
     return f"{prefix}/{quote(rel)}"
+
+
+def thumbnail_path(value: object) -> str:
+    rel = rel_from_public_url(value)
+    return f"/image-thumbnails/{quote(rel)}" if rel else ""

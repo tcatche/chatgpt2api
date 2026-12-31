@@ -25,7 +25,7 @@ from services.image_conversation_merge import (
     ActiveImageTasksConflictError, ConversationAlreadyExistsError, apply_terminal_tasks, check_active_tasks, patch_turns,
     reference_images, terminal_groups,
 )
-from services.image_paths import image_url, rel_from_public_url
+from services.image_paths import image_url, rel_from_public_url, thumbnail_path
 
 
 def _clean(value: object, default: str = "") -> str:
@@ -1169,22 +1169,50 @@ class ImageConversationService:
             return plan["summary"]
 
     @staticmethod
-    def _public(item: dict[str, Any]) -> dict[str, Any]:
+    def _decorate_public_media(media: Any, *, include_error_code: bool = False) -> Any:
+        if not isinstance(media, dict):
+            return media
+        updates: dict[str, Any] = {}
+        if include_error_code and media.get("status") == "error":
+            updates["errorCode"] = image_error_code(media.get("error"), media.get("errorCode"))
+        if not media.get("removed") and media.get("url"):
+            thumb = thumbnail_path(media.get("url"))
+            if thumb:
+                updates["thumbnailUrl"] = thumb
+        return {**media, **updates} if updates else media
+
+    @classmethod
+    def _public(cls, item: dict[str, Any]) -> dict[str, Any]:
         result = {key: value for key, value in item.items() if key != "owner_id"}
-        # 兼容没有分类或旧版未识别的错误，仅读取时补全，不改写存储。
+        # 兼容没有分类或旧版未识别的错误，并按当前存储配置实时补全缩略图路径，仅读取时派生不改写存储。
         if isinstance(item.get("turns"), list):
             turns = []
             for turn in item["turns"]:
-                if isinstance(turn, dict) and isinstance(turn.get("images"), list):
-                    images = [
-                        {**image, "errorCode": image_error_code(image.get("error"), image.get("errorCode"))}
-                        if isinstance(image, dict) and image.get("status") == "error"
-                        else image
-                        for image in turn["images"]
-                    ]
-                    turn = {**turn, "images": images}
-                turns.append(turn)
+                if isinstance(turn, dict):
+                    next_turn = dict(turn)
+                    if isinstance(turn.get("images"), list):
+                        next_turn["images"] = [
+                            cls._decorate_public_media(image, include_error_code=True)
+                            for image in turn["images"]
+                        ]
+                    if isinstance(turn.get("referenceImages"), list):
+                        next_turn["referenceImages"] = [
+                            cls._decorate_public_media(ref) for ref in turn["referenceImages"]
+                        ]
+                    turns.append(next_turn)
+                else:
+                    turns.append(turn)
             result["turns"] = turns
+        else:
+            if isinstance(item.get("images"), list):
+                result["images"] = [
+                    cls._decorate_public_media(image, include_error_code=True)
+                    for image in item["images"]
+                ]
+            if isinstance(item.get("referenceImages"), list):
+                result["referenceImages"] = [
+                    cls._decorate_public_media(ref) for ref in item["referenceImages"]
+                ]
         return result
 
     def _load_locked(self) -> dict[str, dict[str, Any]]:

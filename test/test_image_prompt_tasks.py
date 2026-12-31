@@ -95,7 +95,7 @@ def test_limits_and_validation(env):
         with pytest.raises(PromptTaskError):
             service.create_task(ADMIN, name, prompts)
     task = service.create_task(ADMIN, "大批量", ["p"] * 500)
-    targets = [{"rel": f"{i}.png"} for i in range(31)]
+    targets = [{"rel": f"{i}.png"} for i in range(51)]
     for bad in ({"targets": []}, {"targets": targets}, {"count": 11}, {"count": 0}, {"count": 7},
                 {"execution_id": " "}, {"targets": [{"rel": "../a"}]}, {"quality": "bad"},
                 {"ratio": "invalid"}, {"tier": "x"}, {"model": " "}, {"size": "-2x3"}):
@@ -105,9 +105,9 @@ def test_limits_and_validation(env):
     assert not env.jobs and not env.exists.called
     result = service.execute_task(ADMIN, task["id"], execution_id="six", targets=targets[:6])
     assert result["image_count"] == result["turn_count"] == 3000
-    task = service.create_task(ADMIN, "三十", ["p"])
-    result = service.execute_task(ADMIN, task["id"], execution_id="thirty", targets=targets[:30], count=10)
-    assert result["image_count"] == 300 and result["reference_count"] == 30
+    task = service.create_task(ADMIN, "五十", ["p"])
+    result = service.execute_task(ADMIN, task["id"], execution_id="fifty", targets=targets[:50], count=10)
+    assert result["image_count"] == 500 and result["reference_count"] == 50
 
 
 def test_api_permissions_and_crud(env):
@@ -166,7 +166,10 @@ def test_grouping_order_and_idempotency(env):
     assert cid == "c" and new_id != other_id
     updated = env.conv.get_conversation(ADMIN, cid)
     assert all(updated[k] == old[k] for k in ("title", "pinned", "model", "cover"))
-    assert updated["turns"][0] == old["turns"][0]
+    assert updated["turns"][0] == {
+        "id": "t",
+        "referenceImages": [{"url": "/images/old.png", "thumbnailUrl": "/image-thumbnails/old.png"}],
+    }
     turns = updated["turns"][1:]
     assert [turn["prompt"] for turn in turns] == ["鸟", "花"] * 2
     batches = [t["images"][0]["batchId"] for t in turns]
@@ -538,3 +541,23 @@ def test_sqlite_atomicity():
                 operation()
             assert store.get_task("admin", tid)["status"] == tasks._tasks[key]["status"] == "queued"
             assert conv.get_conversation(ADMIN, cid)["turns"][0]["images"][0]["status"] == "loading"
+
+
+def test_public_conversation_and_task_include_thumbnails_for_custom_public_base(env):
+    custom_cfg = {"public_base_url": "https://cdn.example.com/dav"}
+    with patch("services.image_paths.config.get_image_storage_settings", return_value=custom_cfg):
+        _, cid = execute(env)
+        key = env.jobs[0][0]
+        env.tasks._update_task(
+            key,
+            status="success",
+            data=[{"url": "https://cdn.example.com/dav/2026/12/out%201.webp"}],
+        )
+        conv = env.conv.get_conversation(ADMIN, cid)
+        turn = conv["turns"][0]
+        assert turn["referenceImages"][0]["url"] == f"https://cdn.example.com/dav/{REF}"
+        assert turn["referenceImages"][0]["thumbnailUrl"] == f"/image-thumbnails/{REF}"
+        assert turn["images"][0]["url"] == "https://cdn.example.com/dav/2026/12/out%201.webp"
+        assert turn["images"][0]["thumbnailUrl"] == "/image-thumbnails/2026/12/out%201.webp"
+        public_task = env.tasks.list_tasks(ADMIN, [turn["images"][0]["taskId"]])["items"][0]
+        assert public_task["data"][0]["thumbnail_url"] == "/image-thumbnails/2026/12/out%201.webp"

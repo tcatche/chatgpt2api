@@ -17,6 +17,7 @@ from services.config import DATA_DIR, config
 from services.content_filter import check_request, request_text
 from services.image_conversation_service import ImageConversationService, image_conversation_service
 from services.image_errors import image_error_code
+from services.image_paths import thumbnail_path
 from services.image_sqlite_store import ImageSQLiteStore, get_image_sqlite_store, is_sqlite_image_store
 from services.image_storage_service import image_storage_service
 from services.log_service import LOG_TYPE_CALL, log_service
@@ -110,7 +111,16 @@ def _public_task(task: dict[str, Any]) -> dict[str, Any]:
     if task.get("conversation_id"):
         item["conversation_id"] = task.get("conversation_id")
     if task.get("data") is not None:
-        item["data"] = task.get("data")
+        raw_data = task.get("data")
+        if isinstance(raw_data, list):
+            item["data"] = [
+                {**entry, "thumbnail_url": thumb}
+                if isinstance(entry, dict) and entry.get("url") and (thumb := thumbnail_path(entry.get("url")))
+                else entry
+                for entry in raw_data
+            ]
+        else:
+            item["data"] = raw_data
     if task.get("usage") is not None:
         item["usage"] = task.get("usage")
     if task.get("error"):

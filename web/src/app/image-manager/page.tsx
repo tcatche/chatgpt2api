@@ -1375,6 +1375,13 @@ function ImageManagerContent() {
           const item = currentRows[index];
           if (item) handleToggleFavorite(item);
         }}
+        getTags={(index) => currentRows[index]?.tags ?? []}
+        availableTags={allTags}
+        canEditTags={(index) => Boolean(currentRows[index])}
+        onSetTags={(index, nextTags) => {
+          const item = currentRows[index];
+          if (item) void handleSetTags(item, nextTags);
+        }}
         onViewSource={(index) => {
           const item = currentRows[index];
           if (item) void showSources(item);

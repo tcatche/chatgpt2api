@@ -91,7 +91,7 @@ export function ReferenceGrid({ task, references, refreshing, refreshReferences,
               onClick={() => active ? change(selected.filter((s) => s.rel !== item.rel)) : select([item])}
               className={cn("relative min-w-0 overflow-hidden rounded-2xl border text-left transition-colors disabled:opacity-60",
                 active ? "border-focus-accent bg-focus-accent/5 ring-1 ring-focus-accent" : "border-border hover:border-focus-accent/60")}>
-              <div className="aspect-[4/3] overflow-hidden"><Thumbnail src={item.thumbnail_url || item.url} name={item.name} /></div>
+              <div className="aspect-[3/4] overflow-hidden"><Thumbnail src={item.thumbnail_url || item.url} name={item.name} /></div>
               <span className={cn("absolute top-2 left-2 rounded-full bg-surface/90 px-2 py-1 text-[10px] tabular-nums backdrop-blur",
                 status === "outdated" && "text-focus-accent")}>
                 {status === "executed" ? `已执行 ${execution.count} 次` : status === "outdated" ? "提示词已更新" : "未执行"}

@@ -2,7 +2,7 @@ import type { PromptTaskExecuteTarget, PromptTaskExecutionRecord } from "@/lib/a
 import type { ImageConversation, ImageConversationSummary } from "@/store/image-conversations";
 
 export const PROMPT_TASK_MAX_PROMPTS = 500;
-export const PROMPT_TASK_MAX_REFERENCES = 30;
+export const PROMPT_TASK_MAX_REFERENCES = 50;
 export const PROMPT_TASK_MAX_IMAGES = 3000;
 export const PROMPT_TASK_MAX_COUNT = 10;
 export const PROMPT_TASK_WARN_IMAGES = 100;

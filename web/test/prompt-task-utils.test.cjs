@@ -28,12 +28,12 @@ test("plan counts each existing conversation once and each new target separately
   assert.equal(summarizeExecutionPlan([{}], 101, 1).warnHeavy, true);
 });
 
-test("30 references and 3000 images are inclusive and independent limits", () => {
-  const targets = Array(30).fill({});
-  const exact = summarizeExecutionPlan(targets, 10, 10);
+test("50 references and 3000 images are inclusive and independent limits", () => {
+  const targets = Array(50).fill({});
+  const exact = summarizeExecutionPlan(targets, 6, 10);
   assert.equal(exact.overReferenceLimit, false);
   assert.equal(exact.overImageLimit, false);
-  assert.equal(summarizeExecutionPlan(targets, 11, 10).overImageLimit, true);
+  assert.equal(summarizeExecutionPlan(targets, 7, 10).overImageLimit, true);
   assert.equal(summarizeExecutionPlan([...targets, {}], 1, 1).overReferenceLimit, true);
 });
 
@@ -55,7 +55,7 @@ test("only the selected active conversation and unfinished local submissions nee
   assert.equal(shouldAutoPollConversation(active, null, hydrated(undefined)), true);
   assert.equal(shouldAutoPollConversation(active, null, hydrated("client", { removed: true })), false);
   assert.equal(shouldAutoPollConversation(active, null, hydrated("client", { status: "success" })), false);
-  const background = Array.from({ length: 30 }, (_, i) => ({ ...active, id: String(i) }));
+  const background = Array.from({ length: 50 }, (_, i) => ({ ...active, id: String(i) }));
   assert.equal(background.filter(s => shouldAutoPollConversation(s, "a", hydrated("server"))).length, 0);
   assert.equal(background.filter(s => shouldAutoPollConversation(s, "5", hydrated("server"))).length, 1);
 });
